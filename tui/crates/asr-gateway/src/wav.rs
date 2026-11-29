@@ -38,11 +38,30 @@ impl Pulse {
 
 /// 解码 RIFF/WAVE；只认 PCM、单声道、16 位。
 pub fn decode(raw: &[u8]) -> Result<Pulse, AsrError> {
+    check_riff(raw)?;
+    let chunks = scan_chunks(raw)?;
+    let (tag, channels, rate, bits) = chunks.format.ok_or(AsrError::Field)?;
+    if tag != 1 || channels != 1 || bits != 16 || rate == 0 {
+        return Err(AsrError::Field);
+    }
+    let data = chunks.data.ok_or(AsrError::Field)?;
+    Ok(Pulse {
+        samples: samples_of(data)?,
+        rate,
+    })
+}
+
+/// 文件头必须是 RIFF/WAVE，且长度足以容纳一个块头。
+fn check_riff(raw: &[u8]) -> Result<(), AsrError> {
     if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
         return Err(AsrError::Field);
     }
-    let mut format = None;
-    let mut data = None;
+    Ok(())
+}
+
+/// 按块长度推进，收集 `fmt ` 与 `data`；未知块跳过，奇数块尾补一字节。
+fn scan_chunks(raw: &[u8]) -> Result<Chunks<'_>, AsrError> {
+    let mut chunks = Chunks::default();
     let mut at = 12usize;
     while at + 8 <= raw.len() {
         let id = &raw[at..at + 4];
@@ -54,26 +73,31 @@ pub fn decode(raw: &[u8]) -> Result<Pulse, AsrError> {
             return Err(AsrError::Field);
         }
         match id {
-            b"fmt " => format = Some(parse_format(&raw[body..end])?),
-            b"data" => data = Some(&raw[body..end]),
+            b"fmt " => chunks.format = Some(parse_format(&raw[body..end])?),
+            b"data" => chunks.data = Some(&raw[body..end]),
             _ => {}
         }
-        // 块按偶数字节对齐，奇数长度的块尾有一个填充字节。
         at = end + (size & 1);
     }
-    let (tag, channels, rate, bits) = format.ok_or(AsrError::Field)?;
-    if tag != 1 || channels != 1 || bits != 16 || rate == 0 {
-        return Err(AsrError::Field);
-    }
-    let data = data.ok_or(AsrError::Field)?;
+    Ok(chunks)
+}
+
+/// `data` 块必须至少一个样本；空块不是错读，而是没有录到声音。
+fn samples_of(data: &[u8]) -> Result<Vec<i16>, AsrError> {
     if data.len() < 2 {
         return Err(AsrError::Empty);
     }
-    let samples = data
+    Ok(data
         .chunks_exact(2)
         .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
-    Ok(Pulse { samples, rate })
+        .collect())
+}
+
+/// 扫描到的两个关键块；缺哪一个由调用方判定。
+#[derive(Default)]
+struct Chunks<'a> {
+    format: Option<(u16, u16, u32, u16)>,
+    data: Option<&'a [u8]>,
 }
 
 /// 解析 `fmt ` 块；返回 (format, channels, rate, bits)。

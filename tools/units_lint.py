@@ -957,7 +957,11 @@ BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
 # 实例的监听，故运行根在停止与重启后保留。词典缺失不退出：打一次
 # ime=no-dict 用空词典继续服务，界面据此决定是否放行输入；Restart 只覆盖
 # 真正的进程失败，不把降级路径变成反复重启。
-BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
+# 引导期两个同批守护（boot-ime 与 asr-gateway）共用的骨架：同一用户、
+# 同一 RuntimeDirectory、同一加固边界与退出语义。差异只在 ExecStart、
+# 设备可见性与附加组，各自在下面补齐；不各写一份，是因为两处一旦漂移，
+# 「只改了一个单元」的加固缺口不会有任何测试报出来。
+BOOT_DAEMON_BASE: dict[tuple[str, str], str] = {
     ("Unit", "DefaultDependencies"): "no",
     ("Unit", "After"): "local-fs.target",
     ("Unit", "Before"): "airy-session-choice.service boot-tui.service",
@@ -968,17 +972,21 @@ BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
     ("Service", "RuntimeDirectory"): "airy",
     ("Service", "RuntimeDirectoryMode"): "0755",
     ("Service", "RuntimeDirectoryPreserve"): "yes",
-    ("Service", "ExecStart"): "/usr/bin/boot-ime",
     ("Service", "Restart"): "on-failure",
     ("Service", "RestartSec"): "200ms",
     ("Service", "NoNewPrivileges"): "yes",
     ("Service", "ProtectSystem"): "strict",
     ("Service", "ProtectHome"): "yes",
     ("Service", "PrivateTmp"): "yes",
-    ("Service", "PrivateDevices"): "yes",
     ("Service", "RestrictAddressFamilies"): "AF_UNIX",
     ("Service", "LockPersonality"): "yes",
     ("Install", "WantedBy"): "sysinit.target",
+}
+
+BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
+    **BOOT_DAEMON_BASE,
+    ("Service", "ExecStart"): "/usr/bin/boot-ime",
+    ("Service", "PrivateDevices"): "yes",
 }
 
 # 语音网关与输入法守护同批拉起：选择器把 tty1 交给 boot-tui 之后，
@@ -990,27 +998,9 @@ BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
 ASR_GATEWAY = "asr-gateway.service"
 
 ASR_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "DefaultDependencies"): "no",
-    ("Unit", "After"): "local-fs.target",
-    ("Unit", "Before"): "airy-session-choice.service boot-tui.service",
-    ("Unit", "Wants"): "local-fs.target",
-    ("Service", "Type"): "simple",
-    ("Service", "User"): "amuser",
+    **BOOT_DAEMON_BASE,
     ("Service", "SupplementaryGroups"): "audio",
-    ("Service", "UMask"): "0077",
-    ("Service", "RuntimeDirectory"): "airy",
-    ("Service", "RuntimeDirectoryMode"): "0755",
-    ("Service", "RuntimeDirectoryPreserve"): "yes",
     ("Service", "ExecStart"): "/usr/bin/asr-gateway",
-    ("Service", "Restart"): "on-failure",
-    ("Service", "RestartSec"): "200ms",
-    ("Service", "NoNewPrivileges"): "yes",
-    ("Service", "ProtectSystem"): "strict",
-    ("Service", "ProtectHome"): "yes",
-    ("Service", "PrivateTmp"): "yes",
-    ("Service", "RestrictAddressFamilies"): "AF_UNIX",
-    ("Service", "LockPersonality"): "yes",
-    ("Install", "WantedBy"): "sysinit.target",
 }
 
 SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"

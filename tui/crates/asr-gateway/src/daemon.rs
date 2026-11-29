@@ -19,7 +19,7 @@
 //! 守护进程：绑定、门禁、会话与采集。
 
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ use crate::capture::{Model, MANIFEST, MODEL};
 use crate::ipc::{read_frame, write_answer, Answer, IpcError, Reply, Request, Session, Step};
 use crate::recognize::Bank;
 use crate::wav;
-use crate::{AsrError, AudioRef, Availability, Lease, Transcript};
+use crate::{AsrError, AudioRef, Availability, Frame, Lease, Transcript};
 
 /// 模型目录默认值；资产包 `airy-asr-model` 落到这里。
 pub const MODEL_DIR: &str = "/usr/share/airymaxos/asr";
@@ -141,70 +141,112 @@ fn prepare(
 
 /// 一条连接：首帧必须是 `open`，其后按会话状态机应答。
 fn handle(mut stream: UnixStream, gate: Availability, shared: Option<Arc<Shared>>) {
-    let reader = match stream.try_clone() {
-        Ok(clone) => clone,
-        Err(error) => {
-            eprintln!("AIRYMAX-ASR stream error={error}");
-            return;
-        }
+    let Some(mut reader) = reader_for(&stream) else {
+        return;
     };
-    let mut reader = BufReader::new(reader);
-    let mut session: Option<Session> = None;
+    let Some((mut session, opening)) = first_session(&mut reader, gate) else {
+        return;
+    };
+    if !answer(&mut stream, &mut session, &opening, shared.as_deref()) {
+        return;
+    }
     loop {
-        let frame = match read_frame(&mut reader) {
-            Ok(frame) => frame,
-            Err(IpcError::Eof) => return,
-            Err(error) => {
-                eprintln!("AIRYMAX-ASR proto error={error}");
-                return;
-            }
-        };
-        if session.is_none() {
-            if frame.request() != Request::Open {
-                eprintln!("AIRYMAX-ASR proto error=首帧必须是 open");
-                return;
-            }
-            match Session::open(frame.session(), gate) {
-                Ok(open) => session = Some(open),
-                Err(error) => {
-                    eprintln!("AIRYMAX-ASR proto error={error}");
-                    return;
-                }
-            }
-        }
-        let live = match session.as_mut() {
-            Some(live) => live,
-            None => return,
-        };
-        let answer = match live.apply(&frame) {
-            Ok(Step::Reply(reply)) => Answer::new(frame.session(), frame.seq(), reply),
-            Ok(Step::Capture) => {
-                let heard = match &shared {
-                    Some(shared) => shared.record(),
-                    None => Err(AsrError::NoModel),
-                };
-                match live.submit(frame.seq(), heard) {
-                    Ok(reply) => Answer::new(frame.session(), frame.seq(), reply),
-                    Err(error) => {
-                        eprintln!("AIRYMAX-ASR proto error={error}");
-                        return;
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("AIRYMAX-ASR proto error={error}");
-                return;
-            }
-        };
-        let closed = matches!(answer.reply(), Reply::Closed);
-        if write_answer(&mut stream, &answer).is_err() {
+        let Some(frame) = next_frame(&mut reader) else {
             return;
-        }
-        if closed {
-            let _ = stream.shutdown(Shutdown::Both);
+        };
+        if !answer(&mut stream, &mut session, &frame, shared.as_deref()) {
             return;
         }
     }
+}
+
+/// 处置一帧并回写；`false` 表示连接结束。
+fn answer(
+    stream: &mut UnixStream,
+    session: &mut Session,
+    frame: &Frame,
+    shared: Option<&Shared>,
+) -> bool {
+    match respond(session, frame, shared) {
+        Some(reply) => deliver(stream, &reply),
+        None => false,
+    }
+}
+
+/// 复制一份读取句柄；失败只影响本条连接。
+fn reader_for(stream: &UnixStream) -> Option<BufReader<UnixStream>> {
+    match stream.try_clone() {
+        Ok(clone) => Some(BufReader::new(clone)),
+        Err(error) => {
+            eprintln!("AIRYMAX-ASR stream error={error}");
+            None
+        }
+    }
+}
+
+/// 读首帧并开会话；首帧不是 `open` 直接拒绝。首帧本身也要应答，
+/// 否则客户端会等一条永远不会来的 `ready`。
+fn first_session(reader: &mut impl BufRead, gate: Availability) -> Option<(Session, Frame)> {
+    let frame = next_frame(reader)?;
+    if frame.request() != Request::Open {
+        eprintln!("AIRYMAX-ASR proto error=首帧必须是 open");
+        return None;
+    }
+    match Session::open(frame.session(), gate) {
+        Ok(session) => Some((session, frame)),
+        Err(error) => {
+            eprintln!("AIRYMAX-ASR proto error={error}");
+            None
+        }
+    }
+}
+
+/// 读一帧；正常结束不报错，协议错误留一行。
+fn next_frame(reader: &mut impl BufRead) -> Option<Frame> {
+    match read_frame(reader) {
+        Ok(frame) => Some(frame),
+        Err(IpcError::Eof) => None,
+        Err(error) => {
+            eprintln!("AIRYMAX-ASR proto error={error}");
+            None
+        }
+    }
+}
+
+/// 把一帧交给会话；采集请求在这里真正调用录音与识别。
+fn respond(session: &mut Session, frame: &Frame, shared: Option<&Shared>) -> Option<Answer> {
+    match session.apply(frame) {
+        Ok(Step::Reply(reply)) => Some(Answer::new(frame.session(), frame.seq(), reply)),
+        Ok(Step::Capture) => {
+            let heard = match shared {
+                Some(shared) => shared.record(),
+                None => Err(AsrError::NoModel),
+            };
+            match session.submit(frame.seq(), heard) {
+                Ok(reply) => Some(Answer::new(frame.session(), frame.seq(), reply)),
+                Err(error) => {
+                    eprintln!("AIRYMAX-ASR proto error={error}");
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("AIRYMAX-ASR proto error={error}");
+            None
+        }
+    }
+}
+
+/// 回写一帧；`closed` 之后主动断开，`false` 表示连接结束。
+fn deliver(stream: &mut UnixStream, answer: &Answer) -> bool {
+    if write_answer(stream, answer).is_err() {
+        return false;
+    }
+    if matches!(answer.reply(), Reply::Closed) {
+        let _ = stream.shutdown(Shutdown::Both);
+        return false;
+    }
+    true
 }
 
 impl Shared {

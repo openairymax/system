@@ -48,32 +48,10 @@ impl Bank {
     /// 按容器格式装载；任何结构问题都报 `Field`。
     pub fn load(raw: &[u8]) -> Result<Self, AsrError> {
         let mut reader = Reader::new(raw);
-        if reader.take(8)? != MAGIC {
-            return Err(AsrError::Field);
-        }
-        if reader.u16()? != VERSION {
-            return Err(AsrError::Field);
-        }
-        let count = usize::from(reader.u16()?);
-        if count == 0 {
-            return Err(AsrError::Field);
-        }
+        let count = read_header(&mut reader)?;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
-            let length = usize::from(reader.u16()?);
-            if length == 0 {
-                return Err(AsrError::Field);
-            }
-            let text = std::str::from_utf8(reader.take(length)?).map_err(|_| AsrError::Field)?;
-            if usize::from(reader.u16()?) != SHAPE {
-                return Err(AsrError::Field);
-            }
-            let mut shape = [0u8; SHAPE];
-            shape.copy_from_slice(reader.take(SHAPE)?);
-            entries.push(Entry {
-                text: text.to_owned(),
-                shape,
-            });
+            entries.push(read_entry(&mut reader)?);
         }
         if reader.at != raw.len() {
             return Err(AsrError::Field);
@@ -143,6 +121,39 @@ fn distance(left: &[u8; SHAPE], right: &[u8; SHAPE]) -> f32 {
         .map(|(a, b)| u32::from(a.abs_diff(*b)))
         .sum();
     total as f32 / (SHAPE as f32 * 255.0)
+}
+
+/// 校验并读出魔数、版本与条目数；空库判非法。
+fn read_header(reader: &mut Reader<'_>) -> Result<usize, AsrError> {
+    if reader.take(8)? != MAGIC {
+        return Err(AsrError::Field);
+    }
+    if reader.u16()? != VERSION {
+        return Err(AsrError::Field);
+    }
+    let count = usize::from(reader.u16()?);
+    if count == 0 {
+        return Err(AsrError::Field);
+    }
+    Ok(count)
+}
+
+/// 读一条模板：长度、UTF-8 文本、维度与形状字节。
+fn read_entry(reader: &mut Reader<'_>) -> Result<Entry, AsrError> {
+    let length = usize::from(reader.u16()?);
+    if length == 0 {
+        return Err(AsrError::Field);
+    }
+    let text = std::str::from_utf8(reader.take(length)?).map_err(|_| AsrError::Field)?;
+    if usize::from(reader.u16()?) != SHAPE {
+        return Err(AsrError::Field);
+    }
+    let mut shape = [0u8; SHAPE];
+    shape.copy_from_slice(reader.take(SHAPE)?);
+    Ok(Entry {
+        text: text.to_owned(),
+        shape,
+    })
 }
 
 /// 只向前的字节读取器；越界即 `Field`。

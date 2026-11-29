@@ -34,31 +34,64 @@ struct Options {
 }
 
 impl Options {
-    /// 逐项解析；只接受长选项与 `-h`，未知参数直接报错。
-    fn parse<I: Iterator<Item = String>>(args: I) -> Result<Self, String> {
-        let mut options = Self {
+    /// 默认值；与单元里的路径一一对应。
+    fn defaults() -> Self {
+        Self {
             socket: PathBuf::from(SOCKET),
             model_dir: PathBuf::from(MODEL_DIR),
             pcm: PCM.to_owned(),
             device: PathBuf::from(DEVICE),
             seconds: SECONDS,
             help: false,
-        };
+        }
+    }
+
+    /// 逐项解析；只接受长选项与 `-h`，未知参数直接报错。
+    fn parse<I: Iterator<Item = String>>(args: I) -> Result<Self, String> {
+        let mut options = Self::defaults();
         let mut args = args;
         while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--socket" => options.socket = PathBuf::from(value(&mut args, "--socket")?),
-                "--model-dir" => {
-                    options.model_dir = PathBuf::from(value(&mut args, "--model-dir")?)
-                }
-                "--pcm" => options.pcm = value(&mut args, "--pcm")?,
-                "--device" => options.device = PathBuf::from(value(&mut args, "--device")?),
-                "--seconds" => options.seconds = parse_seconds(&value(&mut args, "--seconds")?)?,
-                "-h" | "--help" => options.help = true,
-                other => return Err(format!("未知参数: {other}")),
-            }
+            options.apply(&arg, &mut args)?;
         }
         Ok(options)
+    }
+
+    /// 落一个参数；取值缺失或越界都由被调用的解析器报错。
+    fn apply<I: Iterator<Item = String>>(&mut self, arg: &str, args: &mut I) -> Result<(), String> {
+        match arg {
+            "-h" | "--help" => {
+                self.help = true;
+                return Ok(());
+            }
+            _ => {}
+        }
+        if self.apply_path(arg, args)? {
+            return Ok(());
+        }
+        if arg == "--seconds" {
+            self.seconds = parse_seconds(&value(args, arg)?)?;
+            return Ok(());
+        }
+        if arg == "--pcm" {
+            self.pcm = value(args, arg)?;
+            return Ok(());
+        }
+        Err(format!("未知参数: {arg}"))
+    }
+
+    /// 路径型参数单独一组，`false` 表示不是这三项之一。
+    fn apply_path<I: Iterator<Item = String>>(
+        &mut self,
+        arg: &str,
+        args: &mut I,
+    ) -> Result<bool, String> {
+        match arg {
+            "--socket" => self.socket = PathBuf::from(value(args, arg)?),
+            "--model-dir" => self.model_dir = PathBuf::from(value(args, arg)?),
+            "--device" => self.device = PathBuf::from(value(args, arg)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 }
 
@@ -79,46 +112,63 @@ fn parse_seconds(text: &str) -> Result<u32, String> {
     }
 }
 
-fn main() -> ExitCode {
-    let options = match Options::parse(env::args().skip(1)) {
-        Ok(options) => options,
-        Err(error) => {
-            eprintln!("asr-gateway: {error}");
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+/// 启动失败的出口：用法错误一律退 2，运行期失败退 1。
+enum Failure {
+    Usage(String),
+    Runtime(String),
+}
+
+impl Failure {
+    /// 先报错再退回；两条路径的退出码不同，便于单元与人工区分。
+    fn exit(self) -> ExitCode {
+        match self {
+            Self::Usage(error) => {
+                eprintln!("asr-gateway: {error}");
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+            Self::Runtime(error) => {
+                eprintln!("AIRYMAX-ASR {error}");
+                ExitCode::from(1)
+            }
         }
-    };
+    }
+}
+
+fn main() -> ExitCode {
+    match run(env::args().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => failure.exit(),
+    }
+}
+
+/// 解析选项、绑定套接字并把监听交给 daemon；任何一步失败都映射成 [`Failure`]。
+fn run<I: Iterator<Item = String>>(args: I) -> Result<(), Failure> {
+    let options = Options::parse(args).map_err(Failure::Usage)?;
     if options.help {
         println!("{USAGE}");
-        return ExitCode::SUCCESS;
+        return Ok(());
     }
-    let daemon = match Daemon::bind(
-        &options.socket,
-        &options.model_dir,
-        &options.pcm,
-        &options.device,
-        options.seconds,
-    ) {
-        Ok(daemon) => daemon,
-        Err(error) => {
-            eprintln!(
-                "AIRYMAX-ASR bind={} error={error}",
-                options.socket.display()
-            );
-            return ExitCode::from(1);
-        }
-    };
+    let daemon = bind(&options)?;
     eprintln!(
         "AIRYMAX-ASR ok socket={} model={} gate={}",
         options.socket.display(),
         options.model_dir.display(),
         daemon.gate().status()
     );
-    match daemon.serve() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("AIRYMAX-ASR accept error={error}");
-            ExitCode::from(1)
-        }
-    }
+    daemon
+        .serve()
+        .map_err(|error| Failure::Runtime(format!("accept error={error}")))
+}
+
+/// 绑定监听；失败信息带上请求的路径，现场可直接对照单元配置。
+fn bind(options: &Options) -> Result<Daemon, Failure> {
+    Daemon::bind(
+        &options.socket,
+        &options.model_dir,
+        &options.pcm,
+        &options.device,
+        options.seconds,
+    )
+    .map_err(|error| Failure::Runtime(format!("bind={} error={error}", options.socket.display())))
 }
