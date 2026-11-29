@@ -21,6 +21,9 @@ use crate::AsrError;
 /// 清单文件名，固定放在模型目录根部。
 pub const MANIFEST: &str = "manifest.json";
 
+/// 模型实物文件名；与清单同目录，摘要与字节数以清单为准。
+pub const MODEL: &str = "model.bin";
+
 /// 模型清单；字段与 §14.7 一一对应。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Manifest {

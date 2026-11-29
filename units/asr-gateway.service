@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# ===========================================================================
+# asr-gateway — 引导期语音识别网关
+#
+# 与 boot-ime 同批在 sysinit.target 拉起，早于 airy-session-choice：选择器
+# 把 tty1 交给 boot-tui 之后，第一个语音请求就该能连上 /run/airy/asr.sock。
+#
+# RuntimeDirectory=airy 由本单元创建 /run/airy，停止时清理残留套接字；
+# 守护自己不在启动时抢占已有路径。
+#
+# 不设 PrivateDevices：采集要打开 /dev/snd/*；录音节点的属组是 audio，
+# 由 SupplementaryGroups 补齐（amuser 的附加组里没有 audio）。
+# 模型缺失、模板库非法、设备被占用都不退出进程——门禁降级为
+# unavailable / busy，客户端收到显式失败后由界面决定是否重试。
+# 模型或权限变化后须显式 restart，见 SPEC.md §9。
+#
+# SSoT: 0.0.5 方案 §17.16.2 C3-04；asr-gateway/SPEC.md §9。
+# ===========================================================================
+[Unit]
+Description=AirymaxOS speech recognition gateway
+Documentation=https://atomgit.com/openairymax/agent-linux
+DefaultDependencies=no
+After=local-fs.target
+Before=airy-session-choice.service boot-tui.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+User=amuser
+SupplementaryGroups=audio
+UMask=0077
+RuntimeDirectory=airy
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/asr-gateway
+Restart=on-failure
+RestartSec=200ms
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=sysinit.target

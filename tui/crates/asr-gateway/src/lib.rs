@@ -6,20 +6,25 @@
 // 承载模型可用性探测、识别会话与「模型缺失即显式 unavailable」的降级
 // 语义。N-04 分四层落地：模型清单决定通道是否可用，设备租约决定能不能
 // 独占采集，识别结果决定能否进入可编辑缓冲区，socket 协议把两者接到
-// boot-tui 的 VoiceSource 上。
+// boot-tui 的 VoiceSource 上。C3-04 补齐守护入口与离线识别核心：门禁在
+// 启动时一次判定，采集经 arecord 落 WAV，识别按模型内的模板取最近邻。
 // ===========================================================================
 
 //! 引导期 TUI 语音通路的公共接口。
 
 mod asr;
 mod capture;
+pub mod daemon;
 mod ipc;
 mod lease;
+mod recognize;
+mod wav;
 
 use core::fmt;
 
 pub use asr::{AudioRef, Availability, Transcript};
-pub use capture::{Manifest, Model, MANIFEST};
+pub use capture::{Manifest, Model, MANIFEST, MODEL};
+pub use daemon::Daemon;
 pub use ipc::{
     read_frame, write_answer, Answer, Failure, Frame, IpcError, Phase, Reply, Request, Session,
     Step, MAX_FRAME, SOCKET,

@@ -981,8 +981,39 @@ BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
     ("Install", "WantedBy"): "sysinit.target",
 }
 
-SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
+# 语音网关与输入法守护同批拉起：选择器把 tty1 交给 boot-tui 之后，
+# /run/airy/asr.sock 就该可连。与 boot-ime 的差别只有两处——不设
+# PrivateDevices（采集要开 /dev/snd/*），并用 SupplementaryGroups 补齐
+# 录音节点属组 audio（amuser 的附加组里没有 audio）。模型缺失、模板库
+# 非法、设备被占用都不退出：门禁降级为 unavailable / busy，客户端收到
+# 显式失败；Restart 只覆盖真正的进程失败。
+ASR_GATEWAY = "asr-gateway.service"
 
+ASR_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "DefaultDependencies"): "no",
+    ("Unit", "After"): "local-fs.target",
+    ("Unit", "Before"): "airy-session-choice.service boot-tui.service",
+    ("Unit", "Wants"): "local-fs.target",
+    ("Service", "Type"): "simple",
+    ("Service", "User"): "amuser",
+    ("Service", "SupplementaryGroups"): "audio",
+    ("Service", "UMask"): "0077",
+    ("Service", "RuntimeDirectory"): "airy",
+    ("Service", "RuntimeDirectoryMode"): "0755",
+    ("Service", "RuntimeDirectoryPreserve"): "yes",
+    ("Service", "ExecStart"): "/usr/bin/asr-gateway",
+    ("Service", "Restart"): "on-failure",
+    ("Service", "RestartSec"): "200ms",
+    ("Service", "NoNewPrivileges"): "yes",
+    ("Service", "ProtectSystem"): "strict",
+    ("Service", "ProtectHome"): "yes",
+    ("Service", "PrivateTmp"): "yes",
+    ("Service", "RestrictAddressFamilies"): "AF_UNIX",
+    ("Service", "LockPersonality"): "yes",
+    ("Install", "WantedBy"): "sysinit.target",
+}
+
+SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
 # 会话池是所有用户会话 scope 的共同父节点：AirymaxRT 直接 exec 出来的推理
 # 进程不在任何单元里，只有这一层能兜住。85% 留一成半给内核、system.slice
 # 与回写；硬上限只声明 MemoryMax，理由同 airymax-agent.slice（v1 hybrid 不
@@ -1118,6 +1149,7 @@ TIMERS: dict[str, dict[tuple[str, str], str]] = {
 UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     AGENT_SLICE,
     ALERT,
+    ASR_GATEWAY,
     BACKUP,
     BOOT_MOUNT,
     BOOT_IME,
@@ -1646,6 +1678,7 @@ PAIR_SPECS: dict[str, dict[tuple[str, str], str | None]] = {
     SESSION_CHOICE: SESSION_CHOICE_PAIRS,
     BOOT_TUI: BOOT_TUI_PAIRS,
     BOOT_IME: BOOT_IME_PAIRS,
+    ASR_GATEWAY: ASR_PAIRS,
 }
 
 
