@@ -6,9 +6,10 @@
 # boot-tui，/run/airy/ime.sock 就必须已经可连，否则首帧中文输入会撞上
 # 「socket 还没建好」的时间窗。
 #
-# RuntimeDirectory=airy 由本单元创建 /run/airy，并在停止与重启时清理；
-# 守护自己不负责删残留套接字，路径已存在时直接启动失败，避免抢占另一个
-# 实例的监听。UMask=0077 让 bind 出来的套接字只有属主可读写。
+# RuntimeDirectory=airy 由本单元创建 /run/airy；Preserve=yes 让目录跨停止
+# 保留。守护启动时探测已有路径：connect 被拒说明上次留下的死套接字，删掉
+# 重绑；连得上说明另一个实例在服务，启动失败而不抢占。UMask=0077 让 bind
+# 出来的套接字只有属主可读写。
 #
 # 词典读不到时不退出：打一次 ime=no-dict，用空词典继续服务，由界面决定
 # 是否放行输入（§14.6）。因此 Restart 只覆盖真正的进程失败，不覆盖

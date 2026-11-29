@@ -11,10 +11,11 @@
 // stderr，由 journald 收集——协议级拒绝与执行失败都留一行，所以「被拒绝」
 // 也是可归因的事实，而不是一段静默。
 //
-// 不删除已存在的套接字：残留路径说明另一个实例在跑或上次没清干净，两种
-// 情况都不该由新实例替它做决定；RuntimeDirectory 会在停止时清目录。
+// 不删除已存在的普通文件，但会回收残留套接字：bind 撞上 EADDRINUSE 时先
+// connect 探测，被拒说明上次进程留下的死文件，删掉重绑；连得上说明另一个
+// 实例在服务，仍然拒绝启动。非套接字路径不删。
 //
-// SSoT: 0.0.5 §14.9、§17.16.2 C3-06；30-interfaces/11-input-ingress.md §5.1。
+// SSoT: 0.0.5 §14.9、§17.16.2 C3-06、C3-09；30-interfaces/11-input-ingress.md §5.1。
 // ===========================================================================
 
 //! 执行面守护：套接字绑定、按连接读取与审计落行。
@@ -34,9 +35,9 @@ use crate::proto::{self, Exchange, MAX_FRAME};
 /// 套接字权限：属主与属组可读写，其他用户无权限。
 const MODE: u32 = 0o660;
 
-/// 绑定固定路径并收紧权限；路径已存在时直接失败，不抢占。
+/// 绑定固定路径并收紧权限；活实例占用时拒绝，残留死套接字回收后重绑。
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    let listener = UnixListener::bind(path)?;
+    let listener = run_sock::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
     Ok(listener)
 }
@@ -116,5 +117,36 @@ pub fn run() -> ExitCode {
             eprintln!("airy-tui-exec：{} 无法提供服务：{err}", path.display());
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// 独立临时目录；并行用例之间不共享套接字。
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("airy-exec-bind-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        dir
+    }
+
+    /// 回收后重绑的套接字仍要收紧到 0660：回收走的是同一条 bind 路径。
+    #[test]
+    fn stale_socket_is_rebound_with_mode() {
+        let dir = scratch("stale");
+        let path = dir.join("exec.sock");
+        drop(UnixListener::bind(&path).expect("先留下残留套接字"));
+        let listener = bind(&path).expect("残留套接字应被回收后重绑");
+        let mode = fs::metadata(&path)
+            .expect("套接字仍在")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, MODE);
+        drop(listener);
+        fs::remove_dir_all(&dir).expect("清理");
     }
 }

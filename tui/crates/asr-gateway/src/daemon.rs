@@ -13,7 +13,12 @@
 // 的 WAV，路径与摘要一起回给客户端。arecord 缺失或设备打不开都归为
 // `Io`，映射到 `asr=unavailable`。
 //
-// SSoT: 0.0.5 方案 §17.16.2 C3-04；本 crate 的 SPEC.md §5、§7、§8。
+// 绑定套接字前先分辨「残留」与「在服务」：bind 撞上 EADDRINUSE 时用一次
+// connect 探测，被拒即上次进程留下的死文件，删掉重绑；连得上说明另一个
+// 实例在跑，拒绝启动。单元用 RuntimeDirectoryPreserve=yes 跨停止保留
+// /run/airy，这条回收路径是重启后能起来的前提。非套接字文件不删。
+//
+// SSoT: 0.0.5 方案 §17.16.2 C3-04、C3-09；本 crate 的 SPEC.md §5、§7、§8。
 // ===========================================================================
 
 //! 守护进程：绑定、门禁、会话与采集。
@@ -68,7 +73,8 @@ impl Daemon {
     /// 装载模型、认领设备并绑定套接字。
     ///
     /// 模型或模板库不可用时仍然绑定，门禁取 `unavailable`；设备被占用
-    /// 时取 `busy`。只有套接字绑不上才返回错误。
+    /// 时取 `busy`。只有套接字绑不上才返回错误；残留死套接字会先被
+    /// 回收，活实例占用时仍按错误处理。
     pub fn bind(
         socket: &Path,
         model_dir: &Path,
@@ -77,7 +83,7 @@ impl Daemon {
         seconds: u32,
     ) -> Result<Self, AsrError> {
         let (gate, lease, shared) = prepare(model_dir, pcm, device, seconds, socket);
-        let listener = UnixListener::bind(socket).map_err(|_| AsrError::Io)?;
+        let listener = run_sock::bind(socket).map_err(|_| AsrError::Io)?;
         Ok(Self {
             listener,
             _lease: lease,

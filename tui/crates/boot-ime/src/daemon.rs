@@ -19,7 +19,12 @@
 // SLOW_MS 打 `ime=slow`，两者都不改变结果。守护进程自身的启动与拒绝走
 // `AIRYMAX-IME` 前缀，便于在 journal 里与状态栏串区分。
 //
-// SSoT: 0.0.5 方案 §14.6；本 crate 的 SPEC.md §5.2。
+// 绑定撞上 EADDRINUSE 时不按「路径存在即失败」处理：崩溃或被杀留下的套接字
+// 文件会让重启一直卡在这里，被 start-limit 打进 failed。这里用一次 connect
+// 区分两种情况——连接被拒说明没人监听，删掉重绑；连得上说明另一个实例在
+// 服务，仍然拒绝启动。非套接字文件一律不删。
+//
+// SSoT: 0.0.5 方案 §14.6、§17.16.2 C3-09；本 crate 的 SPEC.md §5.2。
 // ===========================================================================
 
 //! socket 生命周期与按连接会话。
@@ -46,19 +51,11 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// 在 `path` 上监听；路径已存在直接拒绝，不做静默接管。
+    /// 在 `path` 上监听；活实例占着路径时拒绝，残留死套接字回收后重绑。
     ///
-    /// 残留套接字由 RuntimeDirectory 在单元停止时清理；这里再检查一次，
-    /// 是为了让「另一个实例已在服务」以启动失败暴露，而不是抢占它的
-    /// 连接。
+    /// 判据不是「文件存在」而是「有没有人在听」：见 [`run_sock::bind`]。
     pub fn at(path: &Path) -> io::Result<Self> {
-        if path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("{} 已存在", path.display()),
-            ));
-        }
-        let listener = UnixListener::bind(path)?;
+        let listener = run_sock::bind(path)?;
         Ok(Self {
             listener,
             path: path.to_path_buf(),
