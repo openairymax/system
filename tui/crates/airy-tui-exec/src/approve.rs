@@ -60,7 +60,7 @@ pub struct Permit {
     pub file: String,
 }
 
-/// 拒绝原因；三种都映射到 `approval-required` 与 `-EPERM`，审计行按需区分。
+/// 拒绝原因；三种都映射到 `approval-required` 与 `-EACCES`，审计行按需区分。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
     /// 没有对应动作的批准文件，或摘要不匹配。

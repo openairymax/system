@@ -72,7 +72,7 @@ fn the_hit_permit_file_lands_in_the_approval_column() {
 }
 
 #[test]
-fn a_refused_request_names_its_reason_and_returns_eperm() {
+fn a_refused_request_names_its_reason_and_returns_eacces() {
     let outcome = Outcome::refused(Refusal::Expired, trace(TRACE));
     let line = Entry::of(&request(), "console", outcome).line();
     assert_eq!(value(&line, "status"), "approval-required");
