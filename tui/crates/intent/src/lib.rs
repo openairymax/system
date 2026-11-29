@@ -12,7 +12,7 @@
 
 mod cancel;
 mod refuse;
-mod route;
+pub mod route;
 mod schema;
 mod session;
 pub mod sha256;
