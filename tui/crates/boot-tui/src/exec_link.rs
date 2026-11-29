@@ -77,6 +77,24 @@ impl From<Trouble> for State {
     }
 }
 
+/// 一条待发送的执行请求；动作与追踪号成对，追踪号沿用意图的。
+#[derive(Clone, Debug)]
+pub struct ExecAsk {
+    /// 已注册的动作名。
+    pub action: String,
+    /// 意图侧的追踪号，32 位十六进制。
+    pub trace: String,
+}
+
+/// 一次执行请求的回执；动作名由执行方带回供回显。
+#[derive(Debug)]
+pub struct ExecReply {
+    /// 请求里的动作名，原样带回。
+    pub action: String,
+    /// 应答与链路状态分两路：动作级失败也是 `Ok`，只有链路故障是 `Err`。
+    pub outcome: Result<Answered, State>,
+}
+
 /// 执行面客户端；持有唯一的连接，没有会话与序号。
 pub struct ExecLink {
     path: PathBuf,

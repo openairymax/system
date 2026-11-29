@@ -53,6 +53,7 @@ name = "boot-tui"
 version = "0.1.0"
 dependencies = [
  "airy-adapters",
+ "airy-tui-exec",
  "asr-gateway",
  "boot-ime",
  "intent",
