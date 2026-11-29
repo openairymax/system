@@ -18,6 +18,7 @@ mod api;
 mod batch;
 mod escape;
 mod event;
+mod ime;
 mod key;
 mod source;
 mod term;
@@ -29,6 +30,7 @@ pub use event::{
     AudioRef, KeyAction, KeyEvent, Mods, MonoTime, RawBody, RawEvent, Reject, SourceKind, TraceId,
     Trust,
 };
+pub use ime::{Ime, State as ImeState, CONNECT_MS as IME_CONNECT_MS, READ_MS as IME_READ_MS};
 pub use intent::{FailKind, Refusal};
 pub use key::{
     key_byte, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F5, KEY_HOME, KEY_PAGEDOWN,
