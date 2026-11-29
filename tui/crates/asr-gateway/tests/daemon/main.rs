@@ -29,9 +29,7 @@ use std::thread;
 use std::time::Duration;
 
 use asr_gateway::daemon::{PCM, SECONDS};
-use asr_gateway::{
-    Answer, Availability, Daemon, Frame, Lease, MANIFEST, MODEL, Reply, Request,
-};
+use asr_gateway::{Answer, Availability, Daemon, Frame, Lease, Reply, Request, MANIFEST, MODEL};
 
 /// 独立临时目录；测试之间不共享套接字、模型与租约。
 fn scratch(name: &str) -> PathBuf {
@@ -152,13 +150,20 @@ fn live_instance_refuses_second_bind() {
     let device = lease_in(&dir);
     model(&dir);
     let first = Daemon::bind(&socket, &dir, PCM, &device, SECONDS).expect("首个实例可绑定");
-    assert_eq!(first.gate(), Availability::Ready, "模型与设备齐备时为 ready");
+    assert_eq!(
+        first.gate(),
+        Availability::Ready,
+        "模型与设备齐备时为 ready"
+    );
     thread::spawn(move || {
         let _ = first.serve();
     });
 
     let second = Daemon::bind(&socket, &dir, PCM, &device, SECONDS);
-    assert!(second.is_err(), "活实例占用时第二个 bind 必须失败，不得静默接管");
+    assert!(
+        second.is_err(),
+        "活实例占用时第二个 bind 必须失败，不得静默接管"
+    );
 
     let mut client = Client::open(&socket);
     ready_session(&mut client, "s-a");
@@ -171,9 +176,16 @@ fn dead_socket_is_reclaimed_on_restart() {
     let socket = socket_in(&dir, "reclaim");
     let device = lease_in(&dir);
     let stopped = Daemon::bind(&socket, &dir, PCM, &device, SECONDS).expect("可绑定");
-    assert_eq!(stopped.gate(), Availability::Unavailable, "无模型为 unavailable");
+    assert_eq!(
+        stopped.gate(),
+        Availability::Unavailable,
+        "无模型为 unavailable"
+    );
     drop(stopped);
-    assert!(socket.exists(), "进程停止后套接字文件必须还在，模拟保留的运行目录");
+    assert!(
+        socket.exists(),
+        "进程停止后套接字文件必须还在，模拟保留的运行目录"
+    );
 
     let restarted = Daemon::bind(&socket, &dir, PCM, &device, SECONDS)
         .expect("死文件必须被回收，重启后可再绑定");
@@ -190,7 +202,11 @@ fn busy_gate_answers_start_with_explicit_fail() {
     model(&dir);
     let held = Lease::claim(&device).expect("第三方先占租约");
     let gate = serve(&socket, &dir, &device);
-    assert_eq!(gate, Availability::Busy, "租约被占时网关仍监听，门禁为 busy");
+    assert_eq!(
+        gate,
+        Availability::Busy,
+        "租约被占时网关仍监听，门禁为 busy"
+    );
 
     let mut client = Client::open(&socket);
     ready_session(&mut client, "s-b");
@@ -199,7 +215,11 @@ fn busy_gate_answers_start_with_explicit_fail() {
     let Reply::Fail(failure) = answer.reply() else {
         panic!("期望显式失败，实际得到 ready");
     };
-    assert_eq!(failure.status(), Availability::Busy, "租约被占必须回显式 busy");
+    assert_eq!(
+        failure.status(),
+        Availability::Busy,
+        "租约被占必须回显式 busy"
+    );
 
     client.send(&frame("s-b", 3, Request::Close));
     assert_eq!(client.answer().reply(), &Reply::Closed);
@@ -239,7 +259,10 @@ fn non_open_first_frame_ends_the_connection() {
 
     let mut client = Client::open(&socket);
     client.send(&frame("s-d", 1, Request::Start));
-    assert!(client.closed(), "首帧不是 open 的连接必须被直接关掉，不带应答");
+    assert!(
+        client.closed(),
+        "首帧不是 open 的连接必须被直接关掉，不带应答"
+    );
 
     let mut later = Client::open(&socket);
     later.send(&frame("s-e", 1, Request::Open));
