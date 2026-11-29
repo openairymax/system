@@ -10,14 +10,15 @@
 // 打进 failed，守护再也起不来。
 //
 // 判据不是「路径存在」，而是「有没有人在听」：先 connect 探测，被拒即上次
-// 进程留下的死文件，删掉后由调用方重绑；连得上说明另一个实例在服务，保持
-// AddrInUse 让新实例启动失败。非套接字文件一律不删——误放的普通文件不该
-// 被当成残留清理掉。
+// 进程留下的死文件，删掉后由调用方重绑；连得上也不能立即定罪——内核对刚
+// 关闭的监听者有一段延迟释放，窗口内 connect 照样成功，因此连上后让步再
+// 重探，始终连得上才判活实例，保持 AddrInUse 让新实例启动失败。非套接字
+// 文件一律不删——误放的普通文件不该被当成残留清理掉。
 //
 // 这段逻辑若在三个守护里各写一遍，就成了三份必须同步修改的复制品；因此
 // 收在一个库 crate 里，单元测试也只在这里维护。
 //
-// SSoT: 0.0.5 方案 §17.16.2 C3-09。
+// SSoT: 0.0.5 方案 §17.16.2 C3-09、C3-10。
 // ===========================================================================
 
 //! 运行目录套接字：带残留回收的绑定。
@@ -27,6 +28,14 @@ use std::io;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+/// 探测轮数：连上后让步重探的次数上限，始终连得上才判活实例。
+const PROBE_ROUNDS: usize = 3;
+
+/// 两个探测轮次之间的让步间隔；给内核留出释放已关闭监听者的时间。
+const PROBE_LINGER_MS: u64 = 25;
 
 /// 绑定 `path`，撞上 `EADDRINUSE` 时先判定占用者再决定回收还是拒绝。
 ///
@@ -47,24 +56,50 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 /// 返回 `Ok(())` 表示路径已空出，可以重绑：路径不存在，或死套接字已被
 /// 删除。`AddrInUse` 表示另一个实例在监听；`AlreadyExists` 表示路径被非
 /// 套接字文件占用。后两种都不动文件。
+///
+/// 「连上」不等于「有人」：内核对刚关闭的监听者有一段延迟释放，窗口内
+/// connect 仍会成功，单次探测会把残留死文件误判成活实例、让守护起不来。
+/// 因此连上后让步一轮再探；死文件会在其中一轮变成「连接被拒」，始终连
+/// 得上才是真正的活实例。
 fn reclaim(path: &Path) -> io::Result<()> {
-    match UnixStream::connect(path) {
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AddrInUse,
-            format!("{} 已有实例在监听", path.display()),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-            if !fs::symlink_metadata(path)?.file_type().is_socket() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{} 已存在且不是套接字", path.display()),
-                ));
-            }
-            fs::remove_file(path)
+    for round in 0..PROBE_ROUNDS {
+        if round > 0 {
+            thread::sleep(Duration::from_millis(PROBE_LINGER_MS));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        if probe(path)? {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!("{} 已有实例在监听", path.display()),
+    ))
+}
+
+/// 单轮探测：连上返回 `false`（可能活、也可能还没放干净），路径已空出返回
+/// `true`。连接被拒不区分「死套接字」与「误放的普通文件」——后者交由
+/// [`clear`] 判定并拒绝。
+fn probe(path: &Path) -> io::Result<bool> {
+    match UnixStream::connect(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            clear(path)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// 把连不上的路径清给下一次绑定；非套接字文件一律不动。
+fn clear(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.file_type().is_socket() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} 已存在且不是套接字", path.display()),
+        ));
+    }
+    fs::remove_file(path)
 }
 
 #[cfg(test)]
@@ -98,6 +133,21 @@ mod tests {
         let listener = bind(&path).expect("残留套接字应被回收后重绑");
         assert!(UnixStream::connect(&path).is_ok(), "重绑后应指向新监听者");
         drop(listener);
+        fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    /// 直接压在延迟释放的窗口上：close 后不做任何等待立即重绑。窗口内
+    /// connect 仍会成功，单次探测会把死文件误判成活实例。
+    #[test]
+    fn rebinding_right_after_close_still_reclaims() {
+        let dir = scratch("linger");
+        let path = dir.join("linger.sock");
+        for _ in 0..5 {
+            drop(bind(&path).expect("先占住路径"));
+            let listener = bind(&path).expect("关闭后立即重绑仍应回收成功");
+            assert!(UnixStream::connect(&path).is_ok(), "重绑后应指向新监听者");
+            drop(listener);
+        }
         fs::remove_dir_all(&dir).expect("清理");
     }
 
