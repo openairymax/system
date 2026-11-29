@@ -38,11 +38,9 @@ path = "tests/matrix/main.rs"
 name = "frame"
 harness = false
 
-[dev-dependencies]
-asr-gateway = { path = "../asr-gateway" }
-
 [dependencies]
 airy-adapters = { path = "../airy-adapters" }
+asr-gateway = { path = "../asr-gateway" }
 boot-ime = { path = "../boot-ime" }
 intent = { path = "../intent" }
 rustix.workspace = true

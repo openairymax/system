@@ -23,7 +23,7 @@ use std::time::Instant;
 use boot_tui::degrade;
 use boot_tui::display::{notify_ready, Display};
 use boot_tui::frame::{App, FRAME_MS, MAX_BATCH, SLOW_MS};
-use boot_tui::input::{InputSource, Keys, Refusal};
+use boot_tui::input::{InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
 use boot_tui::recover::{self, Exit};
 use boot_tui::session_store::{Record, State, Store};
 use boot_tui::status::{self, Face};
@@ -60,6 +60,7 @@ fn run() -> Result<(), Refusal> {
     }
     save(&store, State::Ready, "first frame");
     let face = watch();
+    let voice = watch_voice();
     while !app.done() {
         if let Some(sig) = stop.taken() {
             save(
@@ -69,7 +70,7 @@ fn run() -> Result<(), Refusal> {
             );
             return Ok(());
         }
-        frame(&mut app, &mut keys, &mut display, &face)?;
+        frame(&mut app, &mut keys, &mut display, &face, &voice)?;
     }
     save(&store, State::Done, "quit");
     Ok(())
@@ -101,6 +102,24 @@ fn watch() -> Receiver<Face> {
     rx
 }
 
+/// 在后台探一次语音通道；状态词经通道回传，探不到时如实标不可用。
+fn watch_voice() -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let fallback = tx.clone();
+    let spawned = thread::Builder::new()
+        .name("voice".to_owned())
+        .spawn(move || {
+            let session = format!("boot-tui-{}", std::process::id());
+            let mut voice = VoiceSource::new(ASR_SOCKET, session);
+            let word = voice.probe().word().map(str::to_owned);
+            let _ = tx.send(word);
+        });
+    if spawned.is_err() {
+        let _ = fallback.send(Some("unavailable".to_owned()));
+    }
+    rx
+}
+
 /// 首帧：按终端尺寸建版面、上屏并上报就绪。
 fn start(display: &mut Display) -> Result<App, Refusal> {
     let (cols, rows) = display.size()?;
@@ -118,6 +137,7 @@ fn frame(
     keys: &mut Keys,
     display: &mut Display,
     face: &Receiver<Face>,
+    voice: &Receiver<Option<String>>,
 ) -> Result<(), Refusal> {
     let started = Instant::now();
     keys.wait(FRAME_MS)?;
@@ -125,6 +145,9 @@ fn frame(
     app.step(&events);
     if let Ok(next) = face.try_recv() {
         app.set_face(next);
+    }
+    if let Ok(word) = voice.try_recv() {
+        app.set_asr(word);
     }
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);

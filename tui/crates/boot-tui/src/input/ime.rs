@@ -22,13 +22,13 @@
 
 //! 输入法客户端：惰性连接、三态降级、按 seq 对齐应答。
 
-use std::io::{BufReader, ErrorKind};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use boot_ime::ipc::{self, Frame, Msg};
 use boot_ime::reply::{self, Outcome};
+
+use super::link::{Client, Trouble};
 
 /// 建立连接后等待 open 应答的毫秒数；与守护的慢阈值同量级。
 pub const CONNECT_MS: u64 = 50;
@@ -49,51 +49,30 @@ pub enum State {
     Slow,
 }
 
-/// 一条已建立的连接；读写共用同一个 socket，应答按行缓冲。
-struct Link {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
-}
-
 /// 输入法客户端；持有连接与最后一个已发送的序号。
 pub struct Ime {
-    path: PathBuf,
-    session: String,
-    seq: u64,
-    link: Option<Link>,
-    state: State,
+    core: Client<State>,
 }
 
 impl Ime {
     /// 只记下地址与会话名，不做任何 I/O，也不解析环境变量。
     pub fn new(path: impl Into<PathBuf>, session: impl Into<String>) -> Self {
         Self {
-            path: path.into(),
-            session: session.into(),
-            seq: 0,
-            link: None,
-            state: State::Unknown,
+            core: Client::new(path, session, State::Unknown),
         }
     }
 
     /// 当前状态；未探测过时为 [`State::Unknown`]。
     pub fn state(&self) -> State {
-        self.state
+        self.core.state()
     }
 
     /// 探测一次：连上并完成 open 才回到 Ready。
     pub fn probe(&mut self) -> State {
-        if self.link.is_some() {
-            return self.state;
-        }
-        self.state = match self.attach() {
-            Ok(link) => {
-                self.link = Some(link);
-                State::Ready
-            }
-            Err(state) => state,
-        };
-        self.state
+        self.core.probe(State::Ready, |core| {
+            core.attach(Duration::from_millis(READ_MS)).map_err(grade)?;
+            handshake(core)
+        })
     }
 
     /// 送一个键；返回守护给出的组合结果，降级时为 `None`。
@@ -122,37 +101,7 @@ impl Ime {
     /// 结束会话；无论守护是否应答都丢弃连接。
     pub fn close(&mut self) {
         let _ = self.request(Msg::Close, None, None);
-        self.link = None;
-        self.state = State::Unknown;
-    }
-
-    /// 建立连接并完成 open；失败时给出应落到哪个降级态。
-    fn attach(&self) -> Result<Link, State> {
-        let stream = UnixStream::connect(&self.path).map_err(decide)?;
-        let wait = Duration::from_millis(READ_MS);
-        stream
-            .set_read_timeout(Some(wait))
-            .map_err(|_| State::Slow)?;
-        stream
-            .set_write_timeout(Some(wait))
-            .map_err(|_| State::Slow)?;
-        let reader = BufReader::new(stream.try_clone().map_err(|_| State::Slow)?);
-        let mut link = Link { stream, reader };
-        self.handshake(&mut link)?;
-        Ok(link)
-    }
-
-    /// 发 open 并校验应答：会话名与序号原样回来、结果必须是 idle。
-    fn handshake(&self, link: &mut Link) -> Result<(), State> {
-        let frame = Frame::new(self.session.clone(), 0, Msg::Open);
-        ipc::write(&mut link.stream, &frame).map_err(|_| State::Slow)?;
-        let reply = reply::read(&mut link.reader).map_err(|_| State::Slow)?;
-        let ours = reply.session == self.session && reply.seq == 0;
-        if ours && reply.outcome == Outcome::Idle {
-            Ok(())
-        } else {
-            Err(State::Slow)
-        }
+        self.core.reset(State::Unknown);
     }
 
     /// 发一帧并读回应答；序号在发送前递增，open 固定为 0。
@@ -160,37 +109,54 @@ impl Ime {
         if self.probe() != State::Ready {
             return None;
         }
-        self.seq += 1;
-        let seq = self.seq;
-        let mut frame = Frame::new(self.session.clone(), seq, msg);
+        let seq = self.core.next();
+        let session = self.core.session.clone();
+        let mut frame = Frame::new(session.clone(), seq, msg);
         frame.key = key;
         frame.index = index;
-        let link = self.link.as_mut()?;
+        let link = self.core.link()?;
         let got = match ipc::write(&mut link.stream, &frame) {
             Ok(()) => reply::read(&mut link.reader),
             Err(_) => return self.drop_link(),
         };
         match got {
-            Ok(reply) if reply.session == self.session && reply.seq == seq => Some(reply.outcome),
+            Ok(reply) if reply.session == session && reply.seq == seq => Some(reply.outcome),
             _ => self.drop_link(),
         }
     }
 
     /// 协议或 I/O 出错：丢连接、落到 Slow，下一次按键再探。
     fn drop_link<T>(&mut self) -> Option<T> {
-        self.link = None;
-        self.state = State::Slow;
+        self.core.cut();
+        self.core.mark(State::Slow);
         None
     }
 }
 
+/// 发 open 并校验应答：会话名与序号原样回来、结果必须是 idle。
+///
+/// IME 的序号从 0 起算，首帧 open 就用 0；语音网关从 1 起算，两者不同。
+fn handshake(core: &mut Client<State>) -> Result<(), State> {
+    let seq = core.seq;
+    let session = core.session.clone();
+    let frame = Frame::new(session.clone(), seq, Msg::Open);
+    let link = core.link().ok_or(State::Slow)?;
+    ipc::write(&mut link.stream, &frame).map_err(|_| State::Slow)?;
+    let reply = reply::read(&mut link.reader).map_err(|_| State::Slow)?;
+    let ours = reply.session == session && reply.seq == seq;
+    if ours && reply.outcome == Outcome::Idle {
+        core.settle(seq);
+        Ok(())
+    } else {
+        Err(State::Slow)
+    }
+}
+
 /// 连接失败的分档：没有 socket／没人监听算缺失，其余等待类算超时。
-fn decide(error: std::io::Error) -> State {
-    match error.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied => {
-            State::Missing
-        }
-        _ => State::Slow,
+fn grade(trouble: Trouble) -> State {
+    match trouble {
+        Trouble::Missing => State::Missing,
+        Trouble::Slow => State::Slow,
     }
 }
 
@@ -198,6 +164,7 @@ fn decide(error: std::io::Error) -> State {
 mod tests {
     use super::*;
     use boot_ime::reply::Reply;
+    use std::io::BufReader;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;

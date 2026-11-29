@@ -20,8 +20,10 @@ mod escape;
 mod event;
 mod ime;
 mod key;
+mod link;
 mod source;
 mod term;
+mod voice;
 
 pub use api::{Api, MAX_FRAME, PENDING, SOCKET};
 pub use batch::{Batch, Summary, MAX_LINE};
@@ -38,3 +40,7 @@ pub use key::{
 };
 pub use source::{trust_ok, InputSource};
 pub use term::{Keys, Term};
+pub use voice::{
+    State as VoiceState, VoiceSource, CONNECT_MS as VOICE_CONNECT_MS, READ_MS as VOICE_READ_MS,
+    SOCKET as ASR_SOCKET, STOP_MS as VOICE_STOP_MS,
+};
