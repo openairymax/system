@@ -8,6 +8,9 @@
 //   2. 超长帧：当前连接断开，新连接照常建会话；
 //   3. 断连重连：未提交按键按 seq 重放，组合串与候选恢复到断连前。
 //
+// 另外两条覆盖词典资产的两端：缺失时进程照常服务并留下 ime=no-dict，
+// 正常词典下同一前缀在两次会话里取出同一组候选。
+//
 // 用真实套接字而不是在进程内直调状态机：线程、accept、读写与断开都是被测
 // 对象；只测 apply 证明不了「坏帧不会带走守护进程」。
 //
@@ -16,10 +19,10 @@
 
 //! 守护进程的拒绝与恢复用例。
 
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -190,6 +193,86 @@ fn reconnect_replays_uncommitted_keys() {
         second.reply().outcome,
         Outcome::Commit("中国".to_string()),
         "恢复后的选择与提交必须落到同一条组合上"
+    );
+    cleanup(&path);
+}
+
+#[test]
+fn missing_dictionary_logs_no_dict_and_serves() {
+    let path = socket("nodict");
+    let missing = socket("missing");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_boot-ime"))
+        .arg("--socket")
+        .arg(&path)
+        .arg("--dict")
+        .arg(&missing)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("可启动守护");
+    let mut lines = BufReader::new(child.stderr.take().expect("有 stderr")).lines();
+    let first = lines.next().expect("必有首行").expect("可读首行");
+    assert!(
+        first.starts_with("ime=no-dict "),
+        "缺词典必须留下可判定的状态行，得到 {first}"
+    );
+    let second = lines.next().expect("必有次行").expect("可读次行");
+    assert!(
+        second.contains("words=0"),
+        "空词典仍须完成监听，得到 {second}"
+    );
+
+    let mut client = Client::open(&path);
+    client.send_frame(&Frame::new("s-n", 0, Msg::Open));
+    assert_eq!(client.reply().outcome, Outcome::Idle);
+    client.send_frame(&Frame::key("s-n", 1, "n"));
+    assert_eq!(
+        client.reply().outcome,
+        Outcome::Composing {
+            keys: "n".to_string(),
+            candidates: Vec::new(),
+            picked: 0,
+        },
+        "无词典时组合照常推进，候选为空"
+    );
+    client.send_frame(&Frame::new("s-n", 2, Msg::Commit));
+    assert_eq!(
+        client.reply().outcome,
+        Outcome::Commit("n".to_string()),
+        "无候选时提交退回原始全拼"
+    );
+    drop(client);
+    let _ = child.kill();
+    let _ = child.wait();
+    cleanup(&path);
+}
+
+/// 在一条新会话里敲完 `zhong`，返回最后一次组合的候选。
+fn type_zhong(path: &Path, session: &str) -> Vec<String> {
+    let mut client = Client::open(path);
+    client.send_frame(&Frame::new(session, 0, Msg::Open));
+    assert_eq!(client.reply().outcome, Outcome::Idle);
+    let mut last = Vec::new();
+    for (offset, ch) in "zhong".chars().enumerate() {
+        let seq = offset as u64 + 1;
+        client.send_frame(&Frame::key(session, seq, ch.to_string()));
+        match client.reply().outcome {
+            Outcome::Composing { candidates, .. } => last = candidates,
+            other => panic!("期望组合，得到 {other:?}"),
+        }
+    }
+    last
+}
+
+#[test]
+fn first_candidate_is_stable_across_sessions() {
+    let path = start("stable", dictionary());
+    let expected = vec!["中国".to_string(), "中".to_string(), "钟".to_string()];
+    assert_eq!(type_zhong(&path, "s-a"), expected);
+    assert_eq!(
+        type_zhong(&path, "s-b"),
+        expected,
+        "同一前缀在两次会话里必须取出同一组候选"
     );
     cleanup(&path);
 }

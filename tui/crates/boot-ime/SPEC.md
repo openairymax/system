@@ -144,3 +144,8 @@
 `dict-build <words.tsv> <out.airyime>`：TSV 三列（全拼、文本、词频），
 `#` 开头为注释。构建器对同拼音同文本的重复行保留最高词频，输出顺序固定，
 同一输入两次构建逐字节相同。
+
+本版随包分发的词表是 `data/words.tsv`，由 `%build` 编译成 `base.dict`，
+安装到 `/usr/share/airymaxos/ime/base.dict`；`%check` 断言 magic、version、
+词条数与 crc32 四项。词典缺失时守护仍启动并回 `ime=no-dict`：组合照常推进、
+候选为空、提交退回原始全拼。
