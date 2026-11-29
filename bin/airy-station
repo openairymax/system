@@ -4,8 +4,10 @@
 #
 # AirymaxOS 开发运维工作站命令行入口脚本（P-18）
 #
-# 安装后从 site-packages 导入 devstation；源码树内直接运行时把同级 ops 与
-# services 目录加入搜索路径，不依赖安装也不隐藏导入错误。参数与退出码
+# 安装后从 site-packages 导入 devstation；源码树内直接运行时把同级 ops、
+# services 与 services/daemons 目录加入搜索路径，不依赖安装也不隐藏导入
+# 错误。daemons 一层不能省：alert_d 装在 site-packages 顶层，源码树里却在
+# services/daemons 下，少这一层会让 facts 的第一个导入就失败。参数与退出码
 # 原样透传。
 
 """AirymaxOS development operations station entry point (P-18)."""
@@ -16,11 +18,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parents[1]
 OPS = BASE / "ops"
 SERVICES = BASE / "services"
+DAEMONS = SERVICES / "daemons"
 
 if OPS.is_dir():
     sys.path.insert(0, str(OPS))
 if SERVICES.is_dir():
     sys.path.insert(0, str(SERVICES))
+if DAEMONS.is_dir():
+    sys.path.insert(0, str(DAEMONS))
 
 from devstation.cli import main  # noqa: E402
 
