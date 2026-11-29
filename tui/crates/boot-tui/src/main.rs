@@ -16,14 +16,16 @@
 //! 引导期 TUI 会话入口。
 
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
+use airy_tui_exec::proto;
 use boot_tui::degrade;
 use boot_tui::display::{notify_ready, Display};
+use boot_tui::exec_link::{self, ExecAsk, ExecLink, ExecReply};
 use boot_tui::frame::{App, FRAME_MS, MAX_BATCH, SLOW_MS};
-use boot_tui::input::{InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
+use boot_tui::input::{Api, InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
 use boot_tui::recover::{self, Exit};
 use boot_tui::session_store::{Record, State, Store};
 use boot_tui::status::{self, Face};
@@ -61,6 +63,8 @@ fn run() -> Result<(), Refusal> {
     save(&store, State::Ready, "first frame");
     let face = watch();
     let voice = watch_voice();
+    let mut api = open_api(&mut app);
+    let exec = watch_exec();
     while !app.done() {
         if let Some(sig) = stop.taken() {
             save(
@@ -70,10 +74,33 @@ fn run() -> Result<(), Refusal> {
             );
             return Ok(());
         }
-        frame(&mut app, &mut keys, &mut display, &face, &voice)?;
+        frame(
+            &mut app,
+            &mut keys,
+            &mut api,
+            &mut display,
+            &face,
+            &voice,
+            &exec,
+        )?;
     }
     save(&store, State::Done, "quit");
     Ok(())
+}
+
+/// 意图入口打不开时降级为纯键盘会话：会话层照常，缺什么如实说明。
+fn open_api(app: &mut App) -> Option<Api> {
+    match Api::open() {
+        Ok(source) => Some(source),
+        Err(err) => {
+            app.note(format!(
+                "结构化输入不可用：{} ({})",
+                err.status(),
+                err.detail()
+            ));
+            None
+        }
+    }
 }
 
 /// 写一条会话结局；写不进去也不能影响退出。
@@ -87,37 +114,73 @@ fn save(store: &Store, state: State, note: &str) {
     }
 }
 
-/// 在后台读状态面；结果经通道回传，读不到时写明原因。
-fn watch() -> Receiver<Face> {
+/// 起一条命名线程把结果送回通道；起不来时回一句降级话，让降级先上脸。
+fn watch_thread<T, F>(name: &str, fallback: T, body: F) -> Receiver<T>
+where
+    T: Send + 'static,
+    F: FnOnce(Sender<T>) + Send + 'static,
+{
     let (tx, rx) = mpsc::channel();
-    let fallback = tx.clone();
+    let rescue = tx.clone();
     let spawned = thread::Builder::new()
-        .name("face".to_owned())
-        .spawn(move || {
-            let _ = tx.send(status::read());
-        });
+        .name(name.to_owned())
+        .spawn(move || body(tx));
     if spawned.is_err() {
-        let _ = fallback.send(status::failed("状态面线程未能启动"));
+        let _ = rescue.send(fallback);
     }
     rx
 }
 
+/// 在后台读状态面；结果经通道回传，读不到时写明原因。
+fn watch() -> Receiver<Face> {
+    watch_thread("face", status::failed("状态面线程未能启动"), |tx| {
+        let _ = tx.send(status::read());
+    })
+}
+
 /// 在后台探一次语音通道；状态词经通道回传，探不到时如实标不可用。
 fn watch_voice() -> Receiver<Option<String>> {
-    let (tx, rx) = mpsc::channel();
-    let fallback = tx.clone();
+    let session = format!("boot-tui-{}", std::process::id());
+    watch_thread("voice", Some("unavailable".to_owned()), move |tx| {
+        let mut voice = VoiceSource::new(ASR_SOCKET, session);
+        let word = voice.probe().word().map(str::to_owned);
+        let _ = tx.send(word);
+    })
+}
+
+/// 在后台逐条执行已确认的动作；请求经通道进，回执经通道出。
+///
+/// 执行的等待预算与语音 stop 同源（8 秒）——动作可能带起一个跑满外部
+/// 窗口的进程，绝不能进帧循环，所以由独立线程处理。线程起不来时回一条
+/// 不可用回执，让状态栏先把降级写上脸。
+fn watch_exec() -> (Sender<ExecAsk>, Receiver<ExecReply>) {
+    let (tx, rx) = mpsc::channel::<ExecAsk>();
+    let (out, replies) = mpsc::channel::<ExecReply>();
+    let fallback = out.clone();
     let spawned = thread::Builder::new()
-        .name("voice".to_owned())
+        .name("exec".to_owned())
         .spawn(move || {
-            let session = format!("boot-tui-{}", std::process::id());
-            let mut voice = VoiceSource::new(ASR_SOCKET, session);
-            let word = voice.probe().word().map(str::to_owned);
-            let _ = tx.send(word);
+            let mut link = ExecLink::new(proto::SOCKET);
+            for ask in rx {
+                let outcome = link.ask(&ask.action, &ask.trace);
+                if out
+                    .send(ExecReply {
+                        action: ask.action,
+                        outcome,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
         });
     if spawned.is_err() {
-        let _ = fallback.send(Some("unavailable".to_owned()));
+        let _ = fallback.send(ExecReply {
+            action: String::new(),
+            outcome: Err(exec_link::State::Unavailable),
+        });
     }
-    rx
+    (tx, replies)
 }
 
 /// 首帧：按终端尺寸建版面、上屏并上报就绪。
@@ -131,24 +194,56 @@ fn start(display: &mut Display) -> Result<App, Refusal> {
     Ok(app)
 }
 
-/// 一帧：等输入、收状态、重排版面、写出脏行，最后记下帧时。
+/// 收意图入口的一批事件；被拒的意图逐条写明原因。
+fn intake(app: &mut App, api: &mut Option<Api>) -> Result<(), Refusal> {
+    let Some(api) = api.as_mut() else {
+        return Ok(());
+    };
+    let intents = api.drain(MAX_BATCH)?;
+    app.step(&intents);
+    while let Some(reject) = api.next_reject() {
+        app.note(format!(
+            "意图被拒：{} ({})",
+            reject.refusal().status(),
+            reject.refusal().detail()
+        ));
+    }
+    Ok(())
+}
+
+/// 把已确认的请求交给执行线程，并收下这一帧内完成的回执。
+fn pump_exec(app: &mut App, exec: &(Sender<ExecAsk>, Receiver<ExecReply>)) {
+    for (action, trace) in app.take_asks() {
+        let _ = exec.0.send(ExecAsk { action, trace });
+    }
+    while let Ok(reply) = exec.1.try_recv() {
+        app.exec_reply(reply);
+    }
+}
+
+/// 一帧：等输入、收意图与状态、把确认的请求交给执行线程、重排版面、
+/// 写出脏行，最后记下帧时。
 fn frame(
     app: &mut App,
     keys: &mut Keys,
+    api: &mut Option<Api>,
     display: &mut Display,
     face: &Receiver<Face>,
     voice: &Receiver<Option<String>>,
+    exec: &(Sender<ExecAsk>, Receiver<ExecReply>),
 ) -> Result<(), Refusal> {
     let started = Instant::now();
     keys.wait(FRAME_MS)?;
     let events = keys.drain(MAX_BATCH)?;
     app.step(&events);
+    intake(app, api)?;
     if let Ok(next) = face.try_recv() {
         app.set_face(next);
     }
     if let Ok(word) = voice.try_recv() {
         app.set_asr(word);
     }
+    pump_exec(app, exec);
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);
     app.draw();
