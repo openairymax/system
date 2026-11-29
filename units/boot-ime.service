@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# ===========================================================================
+# boot-ime — 引导期输入法守护
+#
+# 在 sysinit.target 拉起，早于 airy-session-choice：选择器一旦把 tty1 交给
+# boot-tui，/run/airy/ime.sock 就必须已经可连，否则首帧中文输入会撞上
+# 「socket 还没建好」的时间窗。
+#
+# RuntimeDirectory=airy 由本单元创建 /run/airy，并在停止与重启时清理；
+# 守护自己不负责删残留套接字，路径已存在时直接启动失败，避免抢占另一个
+# 实例的监听。UMask=0077 让 bind 出来的套接字只有属主可读写。
+#
+# 词典读不到时不退出：打一次 ime=no-dict，用空词典继续服务，由界面决定
+# 是否放行输入（§14.6）。因此 Restart 只覆盖真正的进程失败，不覆盖
+# 「词典缺失」这条降级路径。
+#
+# SSoT: 0.0.5 方案 §14.6、§17.16.2。
+# ===========================================================================
+[Unit]
+Description=AirymaxOS input method engine
+Documentation=https://atomgit.com/openairymax/agent-linux
+DefaultDependencies=no
+After=local-fs.target
+Before=airy-session-choice.service boot-tui.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+User=amuser
+UMask=0077
+RuntimeDirectory=airy
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/boot-ime
+Restart=on-failure
+RestartSec=200ms
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=sysinit.target

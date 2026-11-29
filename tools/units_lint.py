@@ -826,6 +826,8 @@ SESSION_CHOICE = "airy-session-choice.service"
 
 BOOT_TUI = "boot-tui.service"
 
+BOOT_IME = "boot-ime.service"
+
 # 推理单元的峰值内存取决于权重尺寸，绝对值上限会在换机型时把能跑的模型
 # 杀掉；比例上限则与机型无关，且正是 285H 需要的约束——现场三个实例把
 # RSS 推到 29.5G / 30G 后，整机进入 direct reclaim，桌面与 SSH 一起失去
@@ -947,6 +949,36 @@ BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
         "ExecStopPost",
     ): "+-/usr/bin/systemctl --no-block start getty@tty1.service",
     ("Service", "Restart"): "no",
+}
+
+# 输入法守护在 sysinit.target 拉起，早于选择器与会话入口：选择器一旦把
+# tty1 交给 boot-tui，/run/airy/ime.sock 就必须已经可连。RuntimeDirectory
+# 由 systemd 建 /run/airy；守护自己在路径已存在时启动失败，避免抢占另一
+# 实例的监听，故运行根在停止与重启后保留。词典缺失不退出：打一次
+# ime=no-dict 用空词典继续服务，界面据此决定是否放行输入；Restart 只覆盖
+# 真正的进程失败，不把降级路径变成反复重启。
+BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "DefaultDependencies"): "no",
+    ("Unit", "After"): "local-fs.target",
+    ("Unit", "Before"): "airy-session-choice.service boot-tui.service",
+    ("Unit", "Wants"): "local-fs.target",
+    ("Service", "Type"): "simple",
+    ("Service", "User"): "amuser",
+    ("Service", "UMask"): "0077",
+    ("Service", "RuntimeDirectory"): "airy",
+    ("Service", "RuntimeDirectoryMode"): "0755",
+    ("Service", "RuntimeDirectoryPreserve"): "yes",
+    ("Service", "ExecStart"): "/usr/bin/boot-ime",
+    ("Service", "Restart"): "on-failure",
+    ("Service", "RestartSec"): "200ms",
+    ("Service", "NoNewPrivileges"): "yes",
+    ("Service", "ProtectSystem"): "strict",
+    ("Service", "ProtectHome"): "yes",
+    ("Service", "PrivateTmp"): "yes",
+    ("Service", "PrivateDevices"): "yes",
+    ("Service", "RestrictAddressFamilies"): "AF_UNIX",
+    ("Service", "LockPersonality"): "yes",
+    ("Install", "WantedBy"): "sysinit.target",
 }
 
 SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
@@ -1088,6 +1120,7 @@ UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     ALERT,
     BACKUP,
     BOOT_MOUNT,
+    BOOT_IME,
     BOOT_TUI,
     BOOT_WATCH,
     COEXIST,
@@ -1612,6 +1645,7 @@ PAIR_SPECS: dict[str, dict[tuple[str, str], str | None]] = {
     AGENT_SLICE: AGENT_SLICE_PAIRS,
     SESSION_CHOICE: SESSION_CHOICE_PAIRS,
     BOOT_TUI: BOOT_TUI_PAIRS,
+    BOOT_IME: BOOT_IME_PAIRS,
 }
 
 

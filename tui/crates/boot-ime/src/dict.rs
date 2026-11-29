@@ -80,6 +80,13 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
+    /// 空词典；`ime=no-dict` 时守护用它继续服务，不单独走一条特判分支。
+    pub fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
     /// 词条数。
     pub fn len(&self) -> usize {
         self.entries.len()

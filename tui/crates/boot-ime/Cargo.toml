@@ -21,3 +21,7 @@ serde_json = { workspace = true }
 [[test]]
 name = "corpus"
 path = "tests/corpus/main.rs"
+
+[[test]]
+name = "daemon"
+path = "tests/daemon/main.rs"

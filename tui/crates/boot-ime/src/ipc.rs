@@ -139,8 +139,11 @@ impl Frame {
     }
 }
 
-/// 从字节流读一行并解析；EOF 返回 [`IpcError::Eof`]。
-pub fn read<R: BufRead>(source: &mut R) -> Result<Frame, IpcError> {
+/// 从字节流读一行原始文本（含换行）；请求与应答共用同一条长度边界。
+///
+/// 超过 [`MAX_FRAME`] 的行在 [`MAX_FRAME`] 之后即被判错，不会把整个对端
+/// 读空；EOF 返回 [`IpcError::Eof`]。
+pub fn read_line<R: BufRead>(source: &mut R) -> Result<String, IpcError> {
     let mut line = Vec::new();
     let limit = (MAX_FRAME + 2) as u64;
     Read::take(&mut *source, limit)
@@ -152,8 +155,12 @@ pub fn read<R: BufRead>(source: &mut R) -> Result<Frame, IpcError> {
     if line.len() > MAX_FRAME + 1 {
         return Err(IpcError::Long);
     }
-    let text = core::str::from_utf8(&line).map_err(|_| IpcError::Json)?;
-    Frame::parse(text)
+    String::from_utf8(line).map_err(|_| IpcError::Json)
+}
+
+/// 从字节流读一行并解析；EOF 返回 [`IpcError::Eof`]。
+pub fn read<R: BufRead>(source: &mut R) -> Result<Frame, IpcError> {
+    Frame::parse(&read_line(source)?)
 }
 
 /// 写一行 JSON；写完立即刷新。
