@@ -138,14 +138,20 @@ impl Ime {
             .map_err(|_| State::Slow)?;
         let reader = BufReader::new(stream.try_clone().map_err(|_| State::Slow)?);
         let mut link = Link { stream, reader };
+        self.handshake(&mut link)?;
+        Ok(link)
+    }
+
+    /// 发 open 并校验应答：会话名与序号原样回来、结果必须是 idle。
+    fn handshake(&self, link: &mut Link) -> Result<(), State> {
         let frame = Frame::new(self.session.clone(), 0, Msg::Open);
         ipc::write(&mut link.stream, &frame).map_err(|_| State::Slow)?;
-        match reply::read(&mut link.reader) {
-            Ok(reply) if reply.session == self.session && reply.seq == 0 => match reply.outcome {
-                Outcome::Idle => Ok(link),
-                _ => Err(State::Slow),
-            },
-            _ => Err(State::Slow),
+        let reply = reply::read(&mut link.reader).map_err(|_| State::Slow)?;
+        let ours = reply.session == self.session && reply.seq == 0;
+        if ours && reply.outcome == Outcome::Idle {
+            Ok(())
+        } else {
+            Err(State::Slow)
         }
     }
 
