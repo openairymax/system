@@ -12,6 +12,8 @@
 
 pub mod approve;
 pub mod audit;
+pub mod daemon;
 pub mod exec;
 pub mod normalize;
+pub mod proto;
 pub mod sandbox;

@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# ===========================================================================
+# airy-tui-exec — TUI 意图的执行面守护
+#
+# 以 root 常驻，只在 /run/airy/exec.sock 上收「动作名 + 追踪号」。实参由守
+# 护侧注册表查出来，客户端没有参数通道；高危动作还要命中 root 预置的批准
+# 文件（§14.9）。因此这个单元是整套 TUI 里权限最高的一环，启动次序必须早
+# 于会话选择：boot-tui 一起来就可能发第一条动作。
+#
+# RuntimeDirectory=airy 与 boot-ime、asr-gateway 共用；本单元以 root 运
+# 行，绑定后把套接字收到 0660。属组设为 amuser，于是 amuser 能连、其他用
+# 户连不上；审计行的 principal 由内核 SO_PEERCRED 给出，不从帧里取。
+#
+# 不设 ProtectSystem=strict：被调用的 airy-* 前端要写 /var（缓存、状态），
+# strict 会把整个 /var 变只读；full 只读 /usr 与 /boot，满足最小权限又不
+# 阻断正常路径。不设 PrivateDevices：部分只读探测要枚举设备信息。
+#
+# 守护自己不在启动时抢占已有路径：残留套接字意味着另一个实例在跑，或上次
+# 没清干净；两种情况都由 RuntimeDirectory 在停止时统一清理。
+#
+# SSoT: 0.0.5 方案 §14.9、§17.16.2 C3-06。
+# ===========================================================================
+[Unit]
+Description=AirymaxOS privileged execution front-end
+Documentation=https://atomgit.com/openairymax/agent-linux
+DefaultDependencies=no
+After=local-fs.target
+Before=airy-session-choice.service boot-tui.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=amuser
+UMask=0077
+RuntimeDirectory=airy
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/airy-tui-exec
+Restart=on-failure
+RestartSec=200ms
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=sysinit.target

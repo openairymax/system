@@ -367,4 +367,43 @@ mod tests {
         assert_eq!(Refusal::Expired.reason(), "approval_expired");
         assert_eq!(Refusal::Insecure.reason(), "approval_insecure");
     }
+
+    #[test]
+    fn a_readonly_approval_rejects_rewrites_from_unprivileged_callers() {
+        if rustix::process::getuid().as_raw() == 0 {
+            return; // root 不受 0444 约束，本用例只在非特权下有意义
+        }
+        let dir = stage("readonly");
+        put(
+            &dir,
+            "disk.grow.conf",
+            &format!("match = \"sha256:{GOOD}\""),
+            0o444,
+        );
+        let err = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("disk.grow.conf"))
+            .expect_err("只读批准文件不应可写");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    #[test]
+    fn removing_the_approval_returns_the_action_to_missing() {
+        let dir = stage("removed");
+        put(
+            &dir,
+            "disk.grow.conf",
+            &format!("match = \"sha256:{GOOD}\""),
+            0o644,
+        );
+        assert!(check_in(&dir, &rule(100), "disk.grow", GOOD).is_ok());
+        fs::remove_file(dir.join("disk.grow.conf")).expect("删除批准文件");
+        assert_eq!(
+            check_in(&dir, &rule(100), "disk.grow", GOOD).err(),
+            Some(Refusal::Missing),
+            "删掉批准后同一条命令回到「没有批准」"
+        );
+        fs::remove_dir_all(&dir).expect("清理");
+    }
 }

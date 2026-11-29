@@ -1003,6 +1003,24 @@ ASR_PAIRS: dict[tuple[str, str], str] = {
     ("Service", "ExecStart"): "/usr/bin/asr-gateway",
 }
 
+# 执行面守护是唯一以 root 常驻的 TUI 组件：客户端只能发动作名，实参由守护
+# 侧注册表查出来，高危动作还要命中 root 预置的批准文件。属组设为 amuser，
+# 于是绑定后的 0660 套接字对 amuser 可读写、对其他用户不可见；principal
+# 取自内核 SO_PEERCRED，不从帧里取。
+#
+# 与 boot-ime / asr-gateway 的差别有三处：User=root、Group=amuser、把
+# ProtectSystem 从 strict 放宽到 full——被调用的 airy-* 前端要写 /var。
+# strict 会把整个 /var 变只读，等于让执行面自己跑不动。
+EXEC_FRONT = "airy-tui-exec.service"
+
+EXEC_PAIRS: dict[tuple[str, str], str] = {
+    **BOOT_DAEMON_BASE,
+    ("Service", "User"): "root",
+    ("Service", "Group"): "amuser",
+    ("Service", "ProtectSystem"): "full",
+    ("Service", "ExecStart"): "/usr/bin/airy-tui-exec",
+}
+
 SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
 # 会话池是所有用户会话 scope 的共同父节点：AirymaxRT 直接 exec 出来的推理
 # 进程不在任何单元里，只有这一层能兜住。85% 留一成半给内核、system.slice
@@ -1148,6 +1166,7 @@ UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     COEXIST,
     DISK_HEALTH,
     DISK_MOUNT,
+    EXEC_FRONT,
     FIRSTBOOT,
     HEALTH,
     LLM,
@@ -1669,6 +1688,7 @@ PAIR_SPECS: dict[str, dict[tuple[str, str], str | None]] = {
     BOOT_TUI: BOOT_TUI_PAIRS,
     BOOT_IME: BOOT_IME_PAIRS,
     ASR_GATEWAY: ASR_PAIRS,
+    EXEC_FRONT: EXEC_PAIRS,
 }
 
 

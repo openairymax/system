@@ -79,12 +79,22 @@ pub struct Entry {
 impl Entry {
     /// 从请求与结果生成一条记录；摘要按审批时的同一条算法重算。
     pub fn of(req: &Request, principal: &str, outcome: Outcome) -> Self {
+        Self::build(principal, req.action, digest(req), outcome)
+    }
+
+    /// 未进入执行就失败：摘要留占位，动作名由调用方给出。
+    pub fn rejected(principal: &str, action: &str, outcome: Outcome) -> Self {
+        Self::build(principal, action, DASH.to_owned(), outcome)
+    }
+
+    /// 两种来源共用的装配；只在这里对应一次契约字段。
+    fn build(principal: &str, action: &str, digest: String, outcome: Outcome) -> Self {
         Self {
             trace: outcome.trace,
             prev: None,
             principal: principal.to_owned(),
-            action: req.action.to_owned(),
-            digest: digest(req),
+            action: action.to_owned(),
+            digest,
             status: outcome.status,
             errno: outcome.errno,
             code: outcome.code,
