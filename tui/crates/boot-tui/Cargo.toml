@@ -23,6 +23,10 @@ name = "e2e"
 path = "tests/e2e/main.rs"
 
 [[test]]
+name = "exec"
+path = "tests/exec/main.rs"
+
+[[test]]
 name = "field"
 path = "tests/field/main.rs"
 
@@ -40,6 +44,7 @@ harness = false
 
 [dependencies]
 airy-adapters = { path = "../airy-adapters" }
+airy-tui-exec = { path = "../airy-tui-exec" }
 asr-gateway = { path = "../asr-gateway" }
 boot-ime = { path = "../boot-ime" }
 intent = { path = "../intent" }

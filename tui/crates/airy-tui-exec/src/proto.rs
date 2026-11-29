@@ -12,11 +12,13 @@
 //
 // 应答帧把归一结果的每一列原样带出：状态串、返回码、退出码、建议、审批
 // 命中与两条输出。输出另带裁剪标记，调用方不必数长度才知道有没有漏字节。
+// 请求与应答都在这里双向派生：客户端（boot-tui）反序列化同一张字段表，
+// 不另写一份会漂移的副本。
 //
 // SSoT: 0.0.5 §14.9；30-interfaces/11-input-ingress.md §5.1、§7。
 // ===========================================================================
 
-//! exec.sock 的请求帧、应答帧与一次交换。
+//! exec.sock 的请求帧、应答帧与一次交换；两侧共用同一份字段表。
 
 use intent::{FailKind, TraceId};
 use serde::{Deserialize, Serialize};
@@ -38,7 +40,10 @@ const UNKNOWN: &str = "<unknown>";
 const INTERNAL: &str = r#"{"status":"internal"}"#;
 
 /// 请求帧：只有动作名与追踪号，没有实参字段。
-#[derive(Deserialize)]
+///
+/// 客户端（boot-tui）也用这一份定义构造请求，因此双向派生；字段名只有
+/// 这一张表，不存在第二份会漂移的手拼 JSON。
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ask {
     /// 已注册的动作名。
@@ -48,24 +53,27 @@ pub struct Ask {
 }
 
 /// 应答帧：一次执行的全部可观测列。
-#[derive(Serialize)]
+///
+/// 守护侧序列化、客户端侧反序列化同一份定义；省略字段读回来补默认值，
+/// 所以不在 `deny_unknown_fields` 之列——客户端必须容忍守护侧未来新增列。
+#[derive(Serialize, Deserialize)]
 pub struct Answer<'a> {
     /// 追踪号。
     pub trace: String,
     /// 契约 §7 的状态串。
-    pub status: &'static str,
+    pub status: &'a str,
     /// 与状态串配对的返回码。
     pub errno: i32,
     /// 子进程退出码；没跑起来时省略。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     /// 可执行建议。
     pub advice: &'a str,
     /// 审批拒绝原因；其余情形省略。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'a str>,
     /// 命中的批准文件名；未命中时省略。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<&'a str>,
     /// 标准输出。
     pub stdout: &'a str,
@@ -84,6 +92,61 @@ pub struct Exchange {
     pub answer: String,
     /// 单行审计记录。
     pub audit: String,
+}
+
+/// 应答的客户端侧副本：全部持有所有权，供 boot-tui 等客户端跨帧留存。
+///
+/// 判定成功只与状态串比较，不反向查 [`intent::FailKind`] 表：守护的兜底
+/// 应答取不在表内的静态串，反向查表会替不认识的失败伪造一个码位。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Answered {
+    /// 追踪号。
+    pub trace: String,
+    /// 契约 §7 的状态串。
+    pub status: String,
+    /// 与状态串配对的返回码。
+    pub errno: i32,
+    /// 子进程退出码；没跑起来时为 `None`。
+    pub code: Option<i32>,
+    /// 可执行建议。
+    pub advice: String,
+    /// 审批拒绝原因；其余情形为 `None`。
+    pub reason: Option<String>,
+    /// 命中的批准文件名；未命中时为 `None`。
+    pub approval: Option<String>,
+    /// 标准输出。
+    pub stdout: String,
+    /// 标准输出是否被截断。
+    pub stdout_cut: bool,
+    /// 标准错误。
+    pub stderr: String,
+    /// 标准错误是否被截断。
+    pub stderr_cut: bool,
+}
+
+impl Answered {
+    /// 是否执行成功；判定依据只有状态串本身。
+    pub fn is_ok(&self) -> bool {
+        self.status == Outcome::OK
+    }
+}
+
+impl<'a> From<Answer<'a>> for Answered {
+    fn from(answer: Answer<'a>) -> Self {
+        Self {
+            trace: answer.trace,
+            status: answer.status.to_owned(),
+            errno: answer.errno,
+            code: answer.code,
+            advice: answer.advice.to_owned(),
+            reason: answer.reason.map(str::to_owned),
+            approval: answer.approval.map(str::to_owned),
+            stdout: answer.stdout.to_owned(),
+            stdout_cut: answer.stdout_cut,
+            stderr: answer.stderr.to_owned(),
+            stderr_cut: answer.stderr_cut,
+        }
+    }
 }
 
 /// 处理一行请求；不做 I/O，便于在用例里直接驱动。
@@ -192,5 +255,25 @@ mod tests {
         assert!(out.answer.contains(r#""status":"invalid""#));
         assert!(out.audit.contains("action=<oversize>"), "{}", out.audit);
         assert!(out.audit.contains(&"0".repeat(32)), "{}", out.audit);
+    }
+
+    /// 客户端反序列化同一张字段表：省略列补默认值，失败列逐一对得上。
+    #[test]
+    fn answer_frames_round_trip_through_the_client_side() {
+        let out = handle(&ask("disk.grow", TRACE), "uid:1000");
+        let answer: Answer =
+            serde_json::from_str(&out.answer).expect("守护自己的应答必须能按表读回");
+        let answered = Answered::from(answer);
+        assert_eq!(answered.trace, TRACE);
+        assert_eq!(answered.status, "unsupported");
+        assert_eq!(answered.errno, FailKind::Unsupported.errno());
+        assert_eq!(answered.code, None, "协议级拒绝没有退出码");
+        assert_eq!(answered.approval, None);
+        assert!(!answered.stdout_cut && !answered.stderr_cut);
+        assert!(!answered.is_ok(), "unsupported 不是成功");
+
+        // 成功路径的同型往返：状态串转回借用形态再读一遍，仍逐列一致。
+        let reparsed: Answer = serde_json::from_str(&out.answer).expect("再读一遍仍成立");
+        assert_eq!(Answered::from(reparsed), answered);
     }
 }

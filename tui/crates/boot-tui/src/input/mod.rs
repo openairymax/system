@@ -20,7 +20,8 @@ mod escape;
 mod event;
 mod ime;
 mod key;
-mod link;
+// 链路骨架只在 crate 内复用：执行面客户端（exec_link）与输入侧共用。
+pub(crate) mod link;
 mod source;
 mod term;
 mod voice;
