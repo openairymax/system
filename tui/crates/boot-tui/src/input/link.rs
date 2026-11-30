@@ -15,6 +15,11 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// 内核把读超时量化到时钟节拍：`CONFIG_HZ` 最低 100，一拍 10ms，实际等待
+/// 会按节拍边界返回，比请求值早至多一拍。超时类断言按这个容差定下限。
+#[cfg(test)]
+pub(crate) const TICK: Duration = Duration::from_millis(10);
+
 /// 建连与收发的失败分档；各客户端再映射到自己的状态枚举。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Trouble {

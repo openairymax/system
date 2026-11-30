@@ -170,6 +170,8 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
+    use super::super::link::TICK;
+
     static NEXT: AtomicU32 = AtomicU32::new(1);
 
     /// 每次用不同的临时 socket，避免并行测试互相抢地址。
@@ -275,7 +277,10 @@ mod tests {
         let started = Instant::now();
         assert_eq!(ime.probe(), State::Slow);
         let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(READ_MS), "必须等满读超时");
+        assert!(
+            waited + TICK >= Duration::from_millis(READ_MS),
+            "必须等满读超时（实际 {waited:?}）"
+        );
         assert!(waited < Duration::from_millis(500), "不得无限等待");
         assert_eq!(ime.key("z"), None);
         server.join().expect("假守护退出");
