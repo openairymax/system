@@ -9,23 +9,31 @@
 // 按 seq 重放未提交按键，因此这里的 seq 只递增、不回绕。
 //
 // 连接是惰性的：构造不碰 socket，首帧上屏的耗时与 IME 是否在跑无关。
-// 第一次真正用到输入法时才 probe，并把结果收敛为三态——
+// 第一次真正用到输入法时才 probe，并把结果收敛为四态——
 //   · Ready：open 得到 idle，后续请求照常收发；
 //   · Missing：socket 不存在或无人监听，按键按普通字符继续走；
-//   · Slow：对端接受连接却不在 READ_MS 内应答，或应答与请求对不上。
+//   · Slow：对端接受连接却不在 READ_MS 内应答，或应答与请求对不上；
+//   · Recovering：会话曾经建立，随后链路断开（守护被杀或崩溃）。
 // Missing 与 Slow 都是显式降级，不重试、不阻塞：下一次按键再探一次，
 // 守护恢复后自然回到 Ready。慢与缺失的阈值来自 boot-ime 的观测口径，
 // 本模块不重新发明数字。
 //
+// 崩溃恢复靠一份未提交键环：组合期间的每个帧在发出前就进环，收到应答
+// 也不出环——守护可能在下一次应答前被杀，出环就丢了 preedit。提交或
+// 重置成功才清环。重连时先按 0 序号 open 新会话，再把环里的帧按原 seq
+// 重放；守护对 `seq <= 已处理` 的帧按重放丢弃，因此重复重连不会打出
+// 双份字母。环上限与守护的重放窗口同为 REPLAY，超出丢最旧一条。
+//
 // SSoT: 0.0.5 方案 §14.6；boot-ime/SPEC.md §5.2。
 // ===========================================================================
 
-//! 输入法客户端：惰性连接、三态降级、按 seq 对齐应答。
+//! 输入法客户端：惰性连接、四态降级、断连后按 seq 重放未提交键。
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use boot_ime::ipc::{self, Frame, Msg};
+use boot_ime::ipc::{self, Frame, Msg, REPLAY};
 use boot_ime::reply::{self, Outcome};
 
 use super::link::{Client, Trouble};
@@ -36,7 +44,7 @@ pub const CONNECT_MS: u64 = 50;
 /// 单次请求等待应答的毫秒数；超时即降级为 [`State::Slow`]。
 pub const READ_MS: u64 = 50;
 
-/// 客户端三态；任何非 Ready 状态都不阻断按键。
+/// 客户端四态；任何非 Ready 状态都不阻断按键。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// 尚未探测，或已关闭连接。
@@ -47,11 +55,27 @@ pub enum State {
     Missing,
     /// 对端无应答或应答与请求对不上。
     Slow,
+    /// 会话曾建立，链路随后断开；重连并重放未提交键中。
+    Recovering,
 }
 
-/// 输入法客户端；持有连接与最后一个已发送的序号。
+impl State {
+    /// 状态栏取值；未探测或正常时不显示。
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Unknown | Self::Ready => None,
+            Self::Missing => Some("down"),
+            Self::Slow => Some("slow"),
+            Self::Recovering => Some("recovering"),
+        }
+    }
+}
+
+/// 输入法客户端；持有连接、最后一个已发送的序号与未提交键环。
 pub struct Ime {
     core: Client<State>,
+    recall: VecDeque<Frame>,
+    restored: Option<(u64, Outcome)>,
 }
 
 impl Ime {
@@ -59,6 +83,8 @@ impl Ime {
     pub fn new(path: impl Into<PathBuf>, session: impl Into<String>) -> Self {
         Self {
             core: Client::new(path, session, State::Unknown),
+            recall: VecDeque::new(),
+            restored: None,
         }
     }
 
@@ -67,12 +93,32 @@ impl Ime {
         self.core.state()
     }
 
-    /// 探测一次：连上并完成 open 才回到 Ready。
+    /// 状态栏取值；未探测或通道正常时为 `None`。
+    pub fn status(&self) -> Option<&'static str> {
+        self.state().word()
+    }
+
+    /// 探测一次：连上、open、按需重放未提交键，全部成功才回到 Ready。
+    ///
+    /// 已是 Recovering 时，重连失败不退回 Missing／Slow——那会让界面在
+    /// 守护重启的几百毫秒里闪成「没有输入法」；保持 Recovering 直到成功。
     pub fn probe(&mut self) -> State {
-        self.core.probe(State::Ready, |core| {
-            core.attach(Duration::from_millis(READ_MS)).map_err(grade)?;
-            handshake(core)
-        })
+        if self.core.link().is_some() {
+            return self.core.state();
+        }
+        let before = self.core.state();
+        let state = match self.open() {
+            Ok(()) => State::Ready,
+            Err(state) => {
+                self.core.cut();
+                if before == State::Recovering {
+                    State::Recovering
+                } else {
+                    state
+                }
+            }
+        };
+        self.core.mark(state)
     }
 
     /// 送一个键；返回守护给出的组合结果，降级时为 `None`。
@@ -98,54 +144,123 @@ impl Ime {
         self.request(Msg::Reset, None, None)
     }
 
-    /// 结束会话；无论守护是否应答都丢弃连接。
+    /// 结束会话；无论守护是否应答都丢弃连接与未提交键。
     pub fn close(&mut self) {
         let _ = self.request(Msg::Close, None, None);
+        self.recall.clear();
         self.core.reset(State::Unknown);
     }
 
+    /// 连上、开新会话，并把环里的帧按原 seq 重放。
+    fn open(&mut self) -> Result<(), State> {
+        self.core
+            .attach(Duration::from_millis(READ_MS))
+            .map_err(grade)?;
+        handshake(&mut self.core)?;
+        self.replay()
+    }
+
+    /// 重放未提交键；最后一帧的结果留给刚失败的那次请求取用。
+    fn replay(&mut self) -> Result<(), State> {
+        let frames: Vec<Frame> = self.recall.iter().cloned().collect();
+        for frame in frames {
+            let outcome = match self.exchange(&frame) {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    self.core.cut();
+                    return Err(State::Recovering);
+                }
+            };
+            self.restored = Some((frame.seq, outcome));
+        }
+        Ok(())
+    }
+
     /// 发一帧并读回应答；序号在发送前递增，open 固定为 0。
+    ///
+    /// 失败分两类：对端关闭（EOF 或写失败）说明链路没了，走恢复；
+    /// 读超时说明对端还活着但不应答，按 `ime=slow` 降级，不重连。
     fn request(&mut self, msg: Msg, key: Option<String>, index: Option<u8>) -> Option<Outcome> {
         if self.probe() != State::Ready {
             return None;
         }
         let seq = self.core.next();
         let session = self.core.session.clone();
-        let mut frame = Frame::new(session.clone(), seq, msg);
+        let mut frame = Frame::new(session, seq, msg);
         frame.key = key;
         frame.index = index;
-        let link = self.core.link()?;
-        let got = match ipc::write(&mut link.stream, &frame) {
-            Ok(()) => reply::read(&mut link.reader),
-            Err(_) => return self.drop_link(),
-        };
-        match got {
-            Ok(reply) if reply.session == session && reply.seq == seq => Some(reply.outcome),
-            _ => self.drop_link(),
+        self.remember(&frame);
+        match self.exchange(&frame) {
+            Ok(outcome) => {
+                self.after(msg);
+                Some(outcome)
+            }
+            Err(down) => self.fail(seq, down),
         }
     }
 
-    /// 协议或 I/O 出错：丢连接、落到 Slow，下一次按键再探。
-    fn drop_link<T>(&mut self) -> Option<T> {
+    /// 按会话与序号校验一次收发；粗分「链路断」与「对端慢」。
+    fn exchange(&mut self, frame: &Frame) -> Result<Outcome, bool> {
+        let link = self.core.link().ok_or(true)?;
+        if ipc::write(&mut link.stream, frame).is_err() {
+            return Err(true);
+        }
+        match reply::read(&mut link.reader) {
+            Ok(reply) if reply.session == frame.session && reply.seq == frame.seq => {
+                Ok(reply.outcome)
+            }
+            Ok(_) => Err(true),
+            Err(ipc::IpcError::Eof) => Err(true),
+            Err(_) => Err(false),
+        }
+    }
+
+    /// 失败落状态：链路断则进 Recovering 并立即重连一次，慢则只报 slow。
+    fn fail(&mut self, seq: u64, down: bool) -> Option<Outcome> {
         self.core.cut();
-        self.core.mark(State::Slow);
-        None
+        if !down {
+            self.core.mark(State::Slow);
+            return None;
+        }
+        self.core.mark(State::Recovering);
+        self.restored = None;
+        if self.probe() != State::Ready {
+            return None;
+        }
+        match self.restored.take() {
+            Some((got, outcome)) if got == seq => Some(outcome),
+            _ => None,
+        }
+    }
+
+    /// 发出前就把帧记进环；环满丢最旧一条，与守护的重放窗口同宽。
+    fn remember(&mut self, frame: &Frame) {
+        if self.recall.len() == REPLAY {
+            self.recall.pop_front();
+        }
+        self.recall.push_back(frame.clone());
+    }
+
+    /// 提交或重置成功后组合已结束，环里没有可恢复的内容。
+    fn after(&mut self, msg: Msg) {
+        if matches!(msg, Msg::Commit | Msg::Reset) {
+            self.recall.clear();
+        }
     }
 }
 
 /// 发 open 并校验应答：会话名与序号原样回来、结果必须是 idle。
 ///
-/// IME 的序号从 0 起算，首帧 open 就用 0；语音网关从 1 起算，两者不同。
+/// open 固定用 0 号，且不前移客户端的序号：守护重启后会从 0 重新计序，
+/// 随后按原 seq 重放未提交键；若 open 沿用旧序号，守护会把整段重放当成
+/// 重复帧丢掉，组合就断了。
 fn handshake(core: &mut Client<State>) -> Result<(), State> {
-    let seq = core.seq;
     let session = core.session.clone();
-    let frame = Frame::new(session.clone(), seq, Msg::Open);
+    let frame = Frame::new(session.clone(), 0, Msg::Open);
     let link = core.link().ok_or(State::Slow)?;
     ipc::write(&mut link.stream, &frame).map_err(|_| State::Slow)?;
     let reply = reply::read(&mut link.reader).map_err(|_| State::Slow)?;
-    let ours = reply.session == session && reply.seq == seq;
-    if ours && reply.outcome == Outcome::Idle {
-        core.settle(seq);
+    if reply.session == session && reply.seq == 0 && reply.outcome == Outcome::Idle {
         Ok(())
     } else {
         Err(State::Slow)
@@ -167,6 +282,7 @@ mod tests {
     use std::io::BufReader;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Instant;
 
@@ -297,5 +413,109 @@ mod tests {
             started.elapsed() < Duration::from_millis(20),
             "首帧不得为 IME 缺席付出等待"
         );
+    }
+
+    /// 降级态都有状态栏取值，正常与未探测不占位。
+    #[test]
+    fn status_words_cover_each_degraded_state() {
+        assert_eq!(State::Unknown.word(), None);
+        assert_eq!(State::Ready.word(), None);
+        assert_eq!(State::Missing.word(), Some("down"));
+        assert_eq!(State::Slow.word(), Some("slow"));
+        assert_eq!(State::Recovering.word(), Some("recovering"));
+    }
+
+    /// 守护被杀后：组合先落 recovering，重连时按原 seq 重放，字母不丢不重。
+    #[test]
+    fn a_crash_keeps_the_composition_and_replays_it() {
+        let path = sock("crash");
+        let first = {
+            let listener = UnixListener::bind(&path).expect("可监听");
+            let gone = path.clone();
+            thread::spawn(move || {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let Ok(mut writer) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                for _ in 0..3 {
+                    let Ok(frame) = ipc::read(&mut reader) else {
+                        return;
+                    };
+                    let reply = Reply::new(frame.session.clone(), frame.seq, answer(&frame));
+                    if reply::write(&mut writer, &reply).is_err() {
+                        return;
+                    }
+                }
+                drop(reader);
+                drop(writer);
+                let _ = std::fs::remove_file(&gone);
+            })
+        };
+        let mut ime = Ime::new(&path, "s-5");
+        assert_eq!(ime.probe(), State::Ready);
+        assert!(matches!(ime.key("z"), Some(Outcome::Composing { .. })));
+        assert!(matches!(ime.key("h"), Some(Outcome::Composing { .. })));
+        first.join().expect("首个守护退出");
+
+        let started = Instant::now();
+        assert_eq!(ime.key("o"), None, "守护已死，本次按键没有应答");
+        assert_eq!(ime.state(), State::Recovering);
+        assert_eq!(ime.status(), Some("recovering"));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "恢复态必须在 200 ms 内可见（实际 {:?}）",
+            started.elapsed()
+        );
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let listener = UnixListener::bind(&path).expect("重新监听");
+        let second = {
+            let seen = Arc::clone(&seen);
+            thread::spawn(move || {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let Ok(mut writer) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                while let Ok(frame) = ipc::read(&mut reader) {
+                    seen.lock().expect("记录帧").push(frame.clone());
+                    let reply = Reply::new(frame.session.clone(), frame.seq, answer(&frame));
+                    if reply::write(&mut writer, &reply).is_err() || frame.msg == Msg::Close {
+                        return;
+                    }
+                }
+            })
+        };
+
+        assert!(
+            matches!(ime.key("n"), Some(Outcome::Composing { .. })),
+            "重放之后新键照常应答"
+        );
+        assert_eq!(ime.state(), State::Ready);
+        let keys: Vec<(u64, Option<String>)> = seen
+            .lock()
+            .expect("读取记录")
+            .iter()
+            .filter(|frame| frame.msg == Msg::Key)
+            .map(|frame| (frame.seq, frame.key.clone()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                (1, Some("z".to_string())),
+                (2, Some("h".to_string())),
+                (3, Some("o".to_string())),
+                (4, Some("n".to_string())),
+            ],
+            "重放必须按原 seq 补齐全组合"
+        );
+        ime.close();
+        second.join().expect("第二个守护退出");
+        let _ = std::fs::remove_file(&path);
     }
 }
