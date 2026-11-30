@@ -25,7 +25,7 @@ use boot_tui::degrade;
 use boot_tui::display::{notify_ready, Display};
 use boot_tui::exec_link::{self, ExecAsk, ExecLink, ExecReply};
 use boot_tui::frame::{App, FRAME_MS, MAX_BATCH, SLOW_MS};
-use boot_tui::input::{Api, InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
+use boot_tui::input::{Api, Ime, InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
 use boot_tui::recover::{self, Exit};
 use boot_tui::session_store::{Record, State, Store};
 use boot_tui::status::{self, Face};
@@ -61,8 +61,7 @@ fn run() -> Result<(), Refusal> {
         app.show_recovery(&gone);
     }
     save(&store, State::Ready, "first frame");
-    let face = watch();
-    let voice = watch_voice();
+    let signals = Signals::spawn();
     let mut api = open_api(&mut app);
     let exec = watch_exec();
     while !app.done() {
@@ -74,15 +73,7 @@ fn run() -> Result<(), Refusal> {
             );
             return Ok(());
         }
-        frame(
-            &mut app,
-            &mut keys,
-            &mut api,
-            &mut display,
-            &face,
-            &voice,
-            &exec,
-        )?;
+        frame(&mut app, &mut keys, &mut api, &mut display, &signals, &exec)?;
     }
     save(&store, State::Done, "quit");
     Ok(())
@@ -146,6 +137,52 @@ fn watch_voice() -> Receiver<Option<String>> {
         let word = voice.probe().word().map(str::to_owned);
         let _ = tx.send(word);
     })
+}
+
+/// 在后台探一次输入法会话；状态词经通道回传，就绪时不加词。
+///
+/// 输入法退出后键入不产字，状态栏必须给出 `ime=down`；会话能否重启由
+/// 输入法自身的单元守护负责，这里只如实呈现，不做二次拉起。
+fn watch_ime() -> Receiver<Option<&'static str>> {
+    let session = format!("boot-tui-{}", std::process::id());
+    watch_thread("ime", Some("down"), move |tx| {
+        let mut ime = Ime::new(boot_ime::SOCKET, session);
+        ime.probe();
+        let _ = tx.send(ime.status());
+    })
+}
+
+/// 三条后台探测通道：状态面、语音、输入法。
+///
+/// 三者共用「起线程、回一条、主循环非阻塞取」的形态；合成一组后帧函数
+/// 只多一个参数，降级词的上脸顺序也固定下来。
+struct Signals {
+    face: Receiver<Face>,
+    voice: Receiver<Option<String>>,
+    ime: Receiver<Option<&'static str>>,
+}
+
+impl Signals {
+    fn spawn() -> Self {
+        Self {
+            face: watch(),
+            voice: watch_voice(),
+            ime: watch_ime(),
+        }
+    }
+
+    /// 取本帧已到达的状态词；没到的通道保持上一帧的显示。
+    fn take(&self, app: &mut App) {
+        if let Ok(next) = self.face.try_recv() {
+            app.set_face(next);
+        }
+        if let Ok(word) = self.voice.try_recv() {
+            app.set_asr(word);
+        }
+        if let Ok(word) = self.ime.try_recv() {
+            app.set_ime(word);
+        }
+    }
 }
 
 /// 在后台逐条执行已确认的动作；请求经通道进，回执经通道出。
@@ -228,8 +265,7 @@ fn frame(
     keys: &mut Keys,
     api: &mut Option<Api>,
     display: &mut Display,
-    face: &Receiver<Face>,
-    voice: &Receiver<Option<String>>,
+    signals: &Signals,
     exec: &(Sender<ExecAsk>, Receiver<ExecReply>),
 ) -> Result<(), Refusal> {
     let started = Instant::now();
@@ -237,12 +273,7 @@ fn frame(
     let events = keys.drain(MAX_BATCH)?;
     app.step(&events);
     intake(app, api)?;
-    if let Ok(next) = face.try_recv() {
-        app.set_face(next);
-    }
-    if let Ok(word) = voice.try_recv() {
-        app.set_asr(word);
-    }
+    signals.take(app);
     pump_exec(app, exec);
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);

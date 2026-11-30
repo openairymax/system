@@ -92,6 +92,7 @@ pub struct App {
     quit: bool,
     slow: bool,
     asr: Option<String>,
+    ime: Option<&'static str>,
     exec: Option<&'static str>,
     confirm: Option<Confirm>,
     asks: VecDeque<(String, String)>,
@@ -117,6 +118,7 @@ impl App {
             quit: false,
             slow: false,
             asr: None,
+            ime: None,
             exec: None,
             confirm: None,
             asks: VecDeque::new(),
@@ -375,6 +377,19 @@ impl App {
         self.grid.touch(self.grid.rows().saturating_sub(1));
     }
 
+    /// 收下输入法的降级状态；就绪传 `None`。
+    ///
+    /// 取值是客户端给出的三个词之一（`down` / `slow` / `recovering`）。
+    /// 键入不产字是 IME 退出后的既定行为，状态栏必须同时给出原因，用户
+    /// 才知道该等一等还是该直通。
+    pub fn set_ime(&mut self, status: Option<&'static str>) {
+        if status == self.ime {
+            return;
+        }
+        self.ime = status;
+        self.grid.touch(self.grid.rows().saturating_sub(1));
+    }
+
     /// 写一条系统提示；启动期降级与入口拒绝从这里上屏。
     pub fn note(&mut self, text: impl Into<String>) {
         self.record(Role::System, text);
@@ -523,6 +538,9 @@ impl App {
         }
         if let Some(status) = &self.asr {
             foot.push_str(&format!("asr={status} · "));
+        }
+        if let Some(word) = self.ime {
+            foot.push_str(&format!("ime={word} · "));
         }
         foot.push_str(&base);
         foot
@@ -807,6 +825,21 @@ mod tests {
         app.set_asr(None);
         app.draw();
         assert!(!text(&app).contains("asr="));
+    }
+
+    #[test]
+    fn a_down_ime_is_visible_and_clearable() {
+        let mut app = App::new(80, 24);
+        app.draw();
+        app.set_ime(Some("down"));
+        app.draw();
+        assert!(text(&app).contains("ime=down"));
+        app.set_ime(Some("down"));
+        app.draw();
+        assert!(app.bytes().is_empty(), "同一状态不该重画");
+        app.set_ime(None);
+        app.draw();
+        assert!(!text(&app).contains("ime="));
     }
 
     #[test]
