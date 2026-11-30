@@ -88,6 +88,27 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
     }
 
+    /// AC-B3：设备被撤权与设备缺失同归 `unavailable`，不得冒充 busy。
+    ///
+    /// 特权环境（容器里的 root）不受模式位约束，构造不出 EACCES，此时只
+    /// 跳过本格；其余环境必须真的拿到打开失败。
+    #[test]
+    fn a_denied_device_is_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = scratch("denied");
+        let mut perm = fs::metadata(&path).expect("元数据").permissions();
+        perm.set_mode(0o000);
+        fs::set_permissions(&path, perm).expect("改模式");
+        if fs::File::open(&path).is_ok() {
+            let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
+            return;
+        }
+        assert_eq!(Lease::claim(&path).err(), Some(AsrError::Io));
+        assert_eq!(AsrError::Io.availability().status(), "unavailable");
+        let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
+    }
+
     #[test]
     fn releasing_one_lease_does_not_drop_another() {
         let first_path = scratch("first");

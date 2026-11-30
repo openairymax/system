@@ -337,6 +337,11 @@ mod tests {
             Err(State::Unavailable),
             "不得把不可用静默回退成成功"
         );
+        assert_eq!(
+            voice.stop(),
+            Err(State::Unavailable),
+            "失败不得返回空文本冒充识别结果"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
