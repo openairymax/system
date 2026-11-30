@@ -153,12 +153,25 @@ const fn readonly(name: &'static str, prog: Prog, argv: &'static [&'static str])
     }
 }
 
-/// 注册表：只登记实测跑通的只读动作。
+/// 会改状态的动作的行构造：入口、实参与普通动作同形，风险为高危。
+///
+/// 高危只改变「能不能直接跑」，不改变实参来源——仍然没有参数通道，
+/// 批准文件按同一份 argv 摘要匹配。
+const fn guarded(name: &'static str, prog: Prog, argv: &'static [&'static str]) -> Action {
+    Action {
+        name,
+        prog,
+        argv,
+        risk: Risk::High,
+    }
+}
+
+/// 注册表：只登记实测跑通的动作。
 ///
 /// 未知动作一律拒绝（契约 §7 判 `unsupported`），不按前缀或相似度猜一个
-/// 相近动作。会改状态的动作需要先有逐动作的参数校验与审批路径，故不在
-/// 本表内登记。
-pub const ACTIONS: [Action; 8] = [
+/// 相近动作。会改状态的动作必须走审批链：实参仍是固定 argv，逐动作的
+/// 参数边界在执行前收紧，客户端没有追加或替换实参的通道。
+pub const ACTIONS: [Action; 9] = [
     readonly("bright.status", Prog::Bright, &["status", "--json"]),
     readonly("disk.status", Prog::Disk, &["status", "--json"]),
     readonly("disk.layout", Prog::Disk, &["layout", "--json"]),
@@ -167,6 +180,7 @@ pub const ACTIONS: [Action; 8] = [
     readonly("power.status", Prog::Power, &["status", "--json"]),
     readonly("probe.status", Prog::Probe, &["status", "--json"]),
     readonly("rtcap.matrix", Prog::RtCap, &["matrix", "--json"]),
+    guarded("power.apply", Prog::Power, &["apply", "--json"]),
 ];
 
 impl Action {
@@ -212,10 +226,15 @@ enum End {
 /// 进程没跑起来时不会伪造结果：状态列取 `unavailable`，返回码保留内核
 /// 给出的具体 errno，调用方据此区分「程序缺失」与「权限不足」。
 pub fn run(req: &Request) -> Outcome {
+    run_in(req, Path::new(approve::DIR))
+}
+
+/// 以指定批准目录执行；生产路径固定为 [`approve::DIR`]，用例可注入临时目录。
+fn run_in(req: &Request, dir: &Path) -> Outcome {
     if let Some(refused) = check_args(req) {
         return refused;
     }
-    let permit = match permit_of(req) {
+    let permit = match permit_in(req, dir) {
         Ok(permit) => permit,
         Err(reason) => return Outcome::refused(reason, req.trace),
     };
@@ -225,11 +244,12 @@ pub fn run(req: &Request) -> Outcome {
 }
 
 /// 高危动作过审批链；普通动作直接放行，返回命中的批准文件名。
-fn permit_of(req: &Request) -> Result<Option<String>, approve::Refusal> {
+fn permit_in(req: &Request, dir: &Path) -> Result<Option<String>, approve::Refusal> {
     if req.risk == Risk::Normal {
         return Ok(None);
     }
-    approve::check(req.action, &digest(req)).map(|permit| Some(permit.file))
+    approve::check_in(dir, &approve::Rule::root(), req.action, &digest(req))
+        .map(|permit| Some(permit.file))
 }
 
 /// 拉起子进程并收集结果；调用前实参与审批均已通过。
@@ -374,8 +394,9 @@ mod tests {
     }
 
     #[test]
-    fn registered_actions_form_a_closed_read_only_table() {
+    fn registered_actions_form_a_closed_table() {
         let mut seen = Vec::new();
+        let mut high = Vec::new();
         for action in &ACTIONS {
             assert!(!action.argv.is_empty(), "{}", action.name);
             assert_eq!(
@@ -384,7 +405,6 @@ mod tests {
                 "{}：状态面只消费 JSON 输出",
                 action.name
             );
-            assert_eq!(action.risk, Risk::Normal, "{}", action.name);
             assert_eq!(Prog::parse(action.prog.name()), Some(action.prog));
             assert!(
                 seen.iter().all(|name| *name != action.name),
@@ -392,7 +412,33 @@ mod tests {
                 action.name
             );
             seen.push(action.name);
+            if action.risk == Risk::High {
+                high.push(action.name);
+            }
         }
+        assert_eq!(high, ["power.apply"], "高危动作必须走审批链");
+    }
+
+    /// AC-B8：缺批准文件时高危动作不拉起子进程，状态与审计都留痕。
+    #[test]
+    fn a_guarded_action_without_approval_is_refused() {
+        let action = Action::find("power.apply").expect("已注册");
+        let req = action.request(trace());
+        assert_eq!(req.risk, Risk::High);
+        let dir = std::env::temp_dir().join(format!("airy-approve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let out = run_in(&req, &dir);
+        assert_eq!(out.status, "approval-required");
+        assert_eq!(out.errno, -13);
+        assert_eq!(out.reason, Some("no_approval"));
+        assert!(out.code.is_none(), "没有拉起子进程");
+        assert!(out.stdout.text.is_empty() && out.stderr.text.is_empty());
+
+        let audit = crate::audit::Entry::of(&req, "uid:1000", out).line();
+        assert!(audit.contains("status=approval-required"), "{audit}");
+        assert!(audit.contains("reason=no_approval"), "{audit}");
+        assert!(audit.contains("code=-"), "没有退出码：{audit}");
     }
 
     #[test]

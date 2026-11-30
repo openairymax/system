@@ -82,12 +82,7 @@ impl Refusal {
     }
 }
 
-/// 按生产路径校验一条请求；摘要由 [`crate::exec::digest`] 计算。
-pub fn check(action: &str, digest: &str) -> Result<Permit, Refusal> {
-    check_in(Path::new(DIR), &Rule::root(), action, digest)
-}
-
-/// 以给定目录与参数校验；用例走这里，生产走 [`check`]。
+/// 以给定目录与参数校验；生产固定传 [`DIR`] 与 [`Rule::root`]，用例可替换。
 pub fn check_in(dir: &Path, rule: &Rule, action: &str, digest: &str) -> Result<Permit, Refusal> {
     let entry = scan(dir, rule, action)?.ok_or(Refusal::Missing)?;
     if entry.digest != digest {
