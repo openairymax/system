@@ -175,7 +175,8 @@ impl App {
             match &event.body {
                 RawBody::Key(key) => self.on_key(key),
                 RawBody::Structured(value) => dirty |= self.on_intent(event, value),
-                RawBody::Transcript { .. } | RawBody::Line(_) => {}
+                RawBody::Line(text) => dirty |= self.on_line(event, text),
+                RawBody::Transcript { .. } => {}
             }
         }
         if dirty {
@@ -232,6 +233,18 @@ impl App {
             _ => {}
         }
         self.grid.touch_all();
+    }
+
+    /// 批处理的一行：适配器已按 §3.4 校验为一条完整意图，这里与结构化
+    /// 来源共用同一条解析路径，不另立一份字段表。
+    fn on_line(&mut self, event: &RawEvent, text: &str) -> bool {
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) => self.on_intent(event, &value),
+            Err(_) => {
+                self.record(Role::System, "批处理行不可解析");
+                true
+            }
+        }
     }
 
     /// 一条结构化意图：执行类走确认，文本与音频引用落到会话面。
@@ -919,6 +932,17 @@ mod tests {
         }
     }
 
+    /// 把一条意图 JSON 包成 C4 批处理事件；行内容原样保留。
+    fn batch(text: &str) -> RawEvent {
+        RawEvent {
+            trace_id: TraceId([8; 16]),
+            source: SourceKind::Batch,
+            trust: Trust::T3,
+            at: MonoTime(0),
+            body: RawBody::Line(text.to_owned()),
+        }
+    }
+
     #[test]
     fn a_structured_intent_opens_a_confirm_box_and_traps_quit() {
         let mut app = app();
@@ -981,6 +1005,39 @@ mod tests {
         assert!(screen.contains("[你]") || screen.contains("你 ·"));
         assert!(screen.contains("看看磁盘"));
         assert!(!screen.contains("暂未接入"));
+    }
+
+    #[test]
+    fn a_batch_line_lands_as_a_text_intent() {
+        let mut app = app();
+        app.step(&[batch(
+            r#"{"schema":"airy.intent/1","trace_id":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","ts":"2026-11-17T10:02:11+08:00","source":{"kind":"batch","device":"stdin"},"trust":{"level":"T3","principal":"svc:batch"},"session":{"mode":"headless","id":"b-1"},"payload":{"kind":"text","text":"导出磁盘清单"}}"#,
+        )]);
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("[你]") || screen.contains("你 ·"));
+        assert!(screen.contains("导出磁盘清单"));
+    }
+
+    #[test]
+    fn a_batch_action_is_denied_by_its_trust_level() {
+        let mut app = wide();
+        app.step(&[batch(
+            r#"{"schema":"airy.intent/1","trace_id":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","ts":"2026-11-17T10:02:11+08:00","source":{"kind":"batch","device":"stdin"},"trust":{"level":"T3","principal":"svc:batch"},"session":{"mode":"headless","id":"b-1"},"payload":{"kind":"structured","structured":{"action":"disk.status"}}}"#,
+        )]);
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("disk.status · 拒绝执行（自动化来源未列白名单）"));
+        assert!(!screen.contains("确认执行"));
+        assert!(app.take_asks().is_empty());
+    }
+
+    #[test]
+    fn a_bad_batch_line_is_named() {
+        let mut app = app();
+        app.step(&[batch("{")]);
+        app.draw();
+        assert!(text(&app).contains("批处理行不可解析"));
     }
 
     #[test]
