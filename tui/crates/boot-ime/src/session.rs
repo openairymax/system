@@ -11,8 +11,9 @@
 // 一次崩溃恢复会把同一个字母打两遍——这正是「按 seq 对齐」的全部意义。
 // 已提交或已重置的动作会清空重放窗口，窗口最多保留 REPLAY 条。
 //
-// 提交语义：有候选就提交选中项，没有候选就提交原始全拼串（用户至少能
-// 拿回自己敲的字母，而不是丢失输入）；两者都为空则视为空操作。
+// 提交语义：只提交选中的候选。没有候选（前缀未命中或 ime=no-dict）时提交
+// 为空操作，组合原样保留等用户重置——不得回填原始全拼，那是一条隐式
+// ASCII 直通，绕开了「直通必须显式切换」的约定（接口册 §10.3、方案 F-16）。
 //
 // SSoT: 0.0.5 方案 §14.6；本 crate 的 SPEC.md。
 // ===========================================================================
@@ -209,17 +210,18 @@ impl<'d> Session<'d> {
         Ok(self.composed())
     }
 
-    /// 提交选中候选；无候选时提交原始全拼。
+    /// 提交选中候选；没有候选即空操作，组合保留。
+    ///
+    /// 不可回填原始全拼：缺词典与未命中都适用，字母直通只能由界面显式切换。
     fn commit(&mut self) -> Effect {
-        let text = match self.cands.get(self.picked) {
-            Some(candidate) => candidate.text.clone(),
-            None => self.keys.clone(),
-        };
-        if text.is_empty() {
-            return Effect::Idle;
+        let picked = self.cands.get(self.picked).map(|cand| cand.text.clone());
+        match picked {
+            Some(text) if !text.is_empty() => {
+                self.clear();
+                Effect::Commit(text)
+            }
+            _ => Effect::Idle,
         }
-        self.clear();
-        Effect::Commit(text)
     }
 
     /// 清空组合；重放窗口随之关闭，已发生的动作无需再放。
@@ -355,13 +357,28 @@ mod tests {
     }
 
     #[test]
-    fn commit_without_candidates_keeps_raw_keys() {
+    fn commit_without_candidates_is_blocked() {
         let mut sess = session();
         let seq = type_keys(&mut sess, 1, "xyz");
         let effect = sess
             .apply(&Frame::new("s-1", seq, Msg::Commit))
             .expect("提交");
-        assert_eq!(effect, Effect::Commit("xyz".to_string()));
+        assert_eq!(effect, Effect::Idle, "无候选不得回填字母");
+        assert_eq!(sess.composing(), "xyz", "组合必须原样保留");
+        assert_eq!(sess.pending().count(), 3, "未提交键仍可重放");
+    }
+
+    #[test]
+    fn empty_dictionary_never_commits_letters() {
+        let dict = Dictionary::empty();
+        let mut sess = Session::open(&dict, "s-1").expect("可开会话");
+        let seq = type_keys(&mut sess, 1, "zhong");
+        assert!(sess.candidates().is_empty(), "缺词典时候选为空");
+        let effect = sess
+            .apply(&Frame::new("s-1", seq, Msg::Commit))
+            .expect("提交");
+        assert_eq!(effect, Effect::Idle, "ime=no-dict 不得回填字母");
+        assert_eq!(sess.composing(), "zhong");
     }
 
     #[test]

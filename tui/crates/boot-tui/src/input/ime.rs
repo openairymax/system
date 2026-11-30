@@ -374,7 +374,8 @@ mod tests {
             started.elapsed() < Duration::from_millis(50),
             "缺失必须快速返回"
         );
-        assert_eq!(ime.key("z"), None, "降级后按键继续走普通字符");
+        assert_eq!(ime.key("z"), None, "降级后按键只走键位映射，不产文本");
+        assert_eq!(ime.commit(), None, "关闭后提交不得产出文本");
         assert_eq!(ime.state(), State::Missing);
     }
 

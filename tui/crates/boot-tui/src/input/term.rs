@@ -267,6 +267,26 @@ mod tests {
         assert_eq!(code_of(&events[0]), super::super::key::KEY_ESC);
     }
 
+    /// AC-B1：中文键码（UTF-8）不得被当成字母或按键，跨读取拆字也不例外。
+    ///
+    /// 终端把中文按 UTF-8 送来；若按字节直译，`0xE6` 一类会变成 Latin-1
+    /// 字母。这里要求它们在解码层就消失，冲定时也不补出按键。
+    #[test]
+    fn pump_drops_chinese_keycodes() {
+        let mut pump = Pump::new();
+        let first = "极".as_bytes();
+        pump.feed(&first[..1]);
+        assert!(pump.take(8).is_empty(), "半个字不得成键");
+        pump.feed(&first[1..]);
+        assert!(pump.take(8).is_empty(), "补全后也不得成键");
+        for chunk in "境输入不产字母".as_bytes().chunks(3) {
+            pump.feed(chunk);
+            assert!(pump.take(8).is_empty(), "非 ASCII 字节不得成为按键");
+        }
+        pump.flush();
+        assert!(pump.take(8).is_empty(), "冲定后也不得补出按键");
+    }
+
     fn code_of(event: &RawEvent) -> u16 {
         match &event.body {
             RawBody::Key(key) => key.code,

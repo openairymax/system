@@ -238,8 +238,18 @@ fn missing_dictionary_logs_no_dict_and_serves() {
     client.send_frame(&Frame::new("s-n", 2, Msg::Commit));
     assert_eq!(
         client.reply().outcome,
-        Outcome::Commit("n".to_string()),
-        "无候选时提交退回原始全拼"
+        Outcome::Idle,
+        "ime=no-dict 时提交不得回填字母"
+    );
+    client.send_frame(&Frame::new("s-n", 3, Msg::Reset));
+    assert_eq!(
+        client.reply().outcome,
+        Outcome::Composing {
+            keys: String::new(),
+            candidates: Vec::new(),
+            picked: 0,
+        },
+        "被阻塞的组合须原样保留到重置"
     );
     drop(client);
     let _ = child.kill();
