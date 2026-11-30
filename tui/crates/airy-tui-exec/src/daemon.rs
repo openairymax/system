@@ -30,6 +30,7 @@ use std::thread;
 
 use rustix::net::sockopt::socket_peercred;
 
+use crate::exec;
 use crate::proto::{self, Exchange, MAX_FRAME};
 
 /// 套接字权限：属主与属组可读写，其他用户无权限。
@@ -44,10 +45,15 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 
 /// 接受连接直到监听套接字出错；每条连接一个线程。
 pub fn serve(listener: UnixListener) -> io::Result<()> {
+    serve_with(listener, exec::run)
+}
+
+/// 以指定执行器进入监听循环；帧处理、权限与审计路径与 [`serve`] 同一条。
+pub fn serve_with(listener: UnixListener, runner: proto::Runner) -> io::Result<()> {
     for stream in listener.incoming() {
         let stream = stream?;
         thread::spawn(move || {
-            let _ = exchange(&stream);
+            let _ = exchange_with(&stream, runner);
         });
     }
     Ok(())
@@ -55,10 +61,15 @@ pub fn serve(listener: UnixListener) -> io::Result<()> {
 
 /// 在一条连接上逐行处理请求；读到 EOF 或 I/O 失败即结束。
 pub fn exchange(stream: &UnixStream) -> io::Result<()> {
+    exchange_with(stream, exec::run)
+}
+
+/// 以指定执行器在一条连接上逐行处理请求；读帧与应答写回与 [`exchange`] 同一条。
+pub fn exchange_with(stream: &UnixStream, runner: proto::Runner) -> io::Result<()> {
     let principal = principal_of(stream);
     let mut writer = stream;
     let mut reader = BufReader::new(stream);
-    while pump(&mut reader, &mut writer, &principal)? {}
+    while pump(&mut reader, &mut writer, &principal, runner)? {}
     Ok(())
 }
 
@@ -67,7 +78,12 @@ pub fn exchange(stream: &UnixStream) -> io::Result<()> {
 /// 无换行的半帧一律丢弃：客户端要么写完整一行，要么等下一次连接；把半帧
 /// 当请求解析会让「超长」与「断在半路」混成同一种结果。编码非法同样只回
 /// 一次拒绝就断开——后续字节已经无法按文本解释。
-fn pump<R: BufRead, W: Write>(reader: &mut R, writer: &mut W, principal: &str) -> io::Result<bool> {
+fn pump<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    principal: &str,
+    runner: proto::Runner,
+) -> io::Result<bool> {
     let mut line = Vec::new();
     let got = reader
         .take(MAX_FRAME as u64 + 1)
@@ -83,7 +99,7 @@ fn pump<R: BufRead, W: Write>(reader: &mut R, writer: &mut W, principal: &str) -
     };
     match std::str::from_utf8(body) {
         Ok(text) => {
-            send(writer, proto::handle(text, principal))?;
+            send(writer, proto::handle_with(text, principal, runner))?;
             Ok(true)
         }
         Err(_) => {

@@ -149,8 +149,18 @@ impl<'a> From<Answer<'a>> for Answered {
     }
 }
 
+/// 一次执行的执行器：生产路径取 [`exec::run`]，用例可注入同一签名实现。
+///
+/// 入参已由协议层解析并查表，执行器只负责拉起与归约，不再接触客户端文本。
+pub type Runner = fn(&exec::Request) -> Outcome;
+
 /// 处理一行请求；不做 I/O，便于在用例里直接驱动。
 pub fn handle(line: &str, principal: &str) -> Exchange {
+    handle_with(line, principal, exec::run)
+}
+
+/// 以指定执行器处理一行请求；解析、拒绝与审计路径与 [`handle`] 完全同一条。
+pub fn handle_with(line: &str, principal: &str, runner: Runner) -> Exchange {
     if line.len() > MAX_FRAME {
         return refuse("oversize", principal);
     }
@@ -161,15 +171,15 @@ pub fn handle(line: &str, principal: &str) -> Exchange {
         return refuse("trace", principal);
     };
     match Action::find(&ask.action) {
-        Some(action) => run(action, trace, principal),
+        Some(action) => run(action, trace, principal, runner),
         None => reject(UNKNOWN, trace, FailKind::Unsupported, principal),
     }
 }
 
 /// 以注册表里的固定实参执行一次；审计行按同一请求重算摘要。
-fn run(action: &'static Action, trace: TraceId, principal: &str) -> Exchange {
+fn run(action: &'static Action, trace: TraceId, principal: &str, runner: Runner) -> Exchange {
     let request = action.request(trace);
-    let outcome = exec::run(&request);
+    let outcome = runner(&request);
     let audit = Entry::of(&request, principal, outcome.clone()).line();
     Exchange {
         answer: render(&outcome),

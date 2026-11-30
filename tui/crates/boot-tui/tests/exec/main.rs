@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
 // SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 // ===========================================================================
-// 执行面客户端的线上用例（A3-01）
+// 执行面客户端的线上用例（A3-01、A3-04）
 //
 // 全部对着真实协议形态跑：正常用例起真守护（daemon::bind + serve），链路
 // 故障用例用最小假对端（accept 后写一行坏数据或伪造追踪号）。动作级失败
@@ -21,6 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use airy_tui_exec::daemon;
+use airy_tui_exec::exec::{self, Request};
+use airy_tui_exec::normalize::Outcome;
 use airy_tui_exec::proto::Answer;
 use boot_tui::exec_link::{ExecLink, ExecReply, State};
 use boot_tui::frame::App;
@@ -393,5 +395,69 @@ fn a_dead_link_marks_the_status_bar_and_names_itself() {
         seen.contains("执行面链路降级：exec=unavailable"),
         "会话流应写明降级原因：{seen}"
     );
+    fs::remove_dir_all(&dir).expect("清理");
+}
+
+// === A3-04：真守护的慢执行样本 ===
+//
+// A3-01 的慢路径只由假对端触发（裸监听、伪造应答），验的是帧层分档；这里
+// 让真守护跑一条真动作、只把耗时拉到预算之外，降级与恢复全程走生产的
+// 读帧、执行与归约路径。执行器由守护注入，解析与审计仍是同一条。
+
+/// 慢执行器：先等过客户端预算，再按生产路径拉起真入口并归约。
+fn slow(req: &Request) -> Outcome {
+    thread::sleep(SLOW);
+    exec::run(req)
+}
+
+/// 慢样本地动作耗时；比客户端预算宽出数倍，时序断言留足调度余量。
+const SLOW: Duration = Duration::from_millis(500);
+
+/// 慢路径用例的客户端预算；只在该组用例里收短，不碰生产口径。
+const TIGHT: Duration = Duration::from_millis(100);
+
+/// 起一个注入慢执行器的真守护。
+fn serve_slow(path: &Path) {
+    let listener = daemon::bind(path).expect("守护可绑定");
+    thread::spawn(move || {
+        let _ = daemon::serve_with(listener, slow);
+    });
+}
+
+#[test]
+fn a_real_daemon_running_past_the_budget_is_slow() {
+    let dir = scratch("real-slow");
+    let path = dir.join("exec.sock");
+    serve_slow(&path);
+    let mut exec = ExecLink::new(&path);
+    let started = Instant::now();
+    let outcome = exec.ask_within("disk.status", TRACE, TIGHT);
+    let elapsed = started.elapsed();
+    assert!(matches!(outcome, Err(State::Slow)), "真守护超预算应判慢");
+    assert_eq!(exec.state(), State::Slow);
+    assert_eq!(exec.status(), Some("slow"));
+    assert!(elapsed >= TIGHT, "至少等满预算：{elapsed:?}");
+    assert!(
+        elapsed < SLOW - Duration::from_millis(100),
+        "不应拖到动作跑完：{elapsed:?}"
+    );
+    fs::remove_dir_all(&dir).expect("清理");
+}
+
+#[test]
+fn a_slow_real_daemon_keeps_serving_and_the_next_ask_recovers() {
+    let dir = scratch("real-slow-retry");
+    let path = dir.join("exec.sock");
+    serve_slow(&path);
+    let mut exec = ExecLink::new(&path);
+    assert!(matches!(
+        exec.ask_within("disk.status", TRACE, TIGHT),
+        Err(State::Slow)
+    ));
+    // 上一条连接被客户端丢弃时，守护侧仍在跑；新连接由新线程接住，
+    // 监听循环不被慢动作占住。
+    let answered = exec.ask("disk.status", TRACE).expect("重连后必有应答");
+    assert_eq!(answered.trace, TRACE, "追踪号原样带回");
+    assert_eq!(exec.state(), State::Ready);
     fs::remove_dir_all(&dir).expect("清理");
 }
