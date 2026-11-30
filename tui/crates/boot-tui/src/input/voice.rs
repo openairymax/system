@@ -29,7 +29,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use asr_gateway::{Answer, Availability, Frame, Reply, Request, Transcript, MAX_FRAME};
+use asr_gateway::{Answer, Availability, Frame, Reply as Wire, Request, Transcript, MAX_FRAME};
 
 pub use asr_gateway::SOCKET;
 
@@ -89,6 +89,54 @@ pub struct VoiceSource {
     core: Client<State>,
 }
 
+/// 采集线程收到的请求。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ask {
+    /// 开始一次采集。
+    Start,
+    /// 结束采集并取回识别结果。
+    Stop,
+    /// 放弃当前采集。
+    Cancel,
+}
+
+/// 采集线程回给帧循环的一条结果。
+///
+/// 识别结果不在这里直接成文本：帧循环先把它落进可编辑草稿行，用户确认
+/// 后才成为话语。`status` 与 `transcript` 同时为空表示通道就绪且无结果。
+#[derive(Clone, Debug)]
+pub struct Reply {
+    /// 状态栏降级词；就绪为 `None`。
+    pub status: Option<&'static str>,
+    /// 本次采集的识别结果。
+    pub transcript: Option<Transcript>,
+}
+
+impl Reply {
+    /// 一条应答。
+    pub fn new(status: Option<&'static str>, transcript: Option<Transcript>) -> Self {
+        Self { status, transcript }
+    }
+
+    /// 识别结果转成草稿行要的三元组：文本、置信度与意图侧音频引用。
+    ///
+    /// 网关与意图各有一份 `AudioRef`：前者校验采集产物，后者随载荷入库。
+    /// 转换只在客户端这一处做，帧循环不再认识两套字段。
+    pub fn heard(&self) -> Option<(String, f32, intent::AudioRef)> {
+        let item = self.transcript.as_ref()?;
+        let audio = item.audio();
+        Some((
+            item.text().to_owned(),
+            item.confidence(),
+            intent::AudioRef {
+                path: audio.path().to_owned(),
+                digest: audio.digest().to_owned(),
+                duration_ms: audio.duration_ms(),
+            },
+        ))
+    }
+}
+
 impl VoiceSource {
     /// 只记下地址与会话名，不做任何 I/O。
     pub fn new(path: impl Into<PathBuf>, session: impl Into<String>) -> Self {
@@ -124,7 +172,7 @@ impl VoiceSource {
     /// 结束采集并取回可编辑文本；失败时返回降级态，不返回空串冒充结果。
     pub fn stop(&mut self) -> Result<Transcript, State> {
         match self.request(Request::Stop, STOP_MS)? {
-            Reply::Result(item) => Ok(item),
+            Wire::Result(item) => Ok(item),
             _ => Err(self.degrade(State::Slow)),
         }
     }
@@ -143,7 +191,7 @@ impl VoiceSource {
     }
 
     /// 发一帧、校验应答并落到状态；所有失败都先丢连接再回报。
-    fn request(&mut self, request: Request, wait_ms: u64) -> Result<Reply, State> {
+    fn request(&mut self, request: Request, wait_ms: u64) -> Result<Wire, State> {
         if self.probe() != State::Ready {
             return Err(self.core.state());
         }
@@ -172,17 +220,17 @@ impl VoiceSource {
     }
 
     /// 按应答落状态：失败保留连接（降级原因来自网关而非链路）。
-    fn settle(&mut self, reply: Reply) -> Result<Reply, State> {
+    fn settle(&mut self, reply: Wire) -> Result<Wire, State> {
         match reply {
-            Reply::Ready | Reply::Result(_) => {
+            Wire::Ready | Wire::Result(_) => {
                 self.core.mark(State::Ready);
                 Ok(reply)
             }
-            Reply::Fail(fail) => {
+            Wire::Fail(fail) => {
                 let state = State::of(fail.status());
                 Err(self.core.mark(state))
             }
-            Reply::Closed => {
+            Wire::Closed => {
                 self.core.cut();
                 Err(self.core.mark(State::Unavailable))
             }
@@ -211,13 +259,13 @@ fn handshake(core: &mut Client<State>) -> Result<(), State> {
         return Err(State::Slow);
     }
     match answer.reply() {
-        Reply::Ready => {
+        Wire::Ready => {
             core.settle(seq);
             Ok(())
         }
-        Reply::Fail(fail) => Err(State::of(fail.status())),
-        Reply::Closed => Err(State::Unavailable),
-        Reply::Result(_) => Err(State::Slow),
+        Wire::Fail(fail) => Err(State::of(fail.status())),
+        Wire::Closed => Err(State::Unavailable),
+        Wire::Result(_) => Err(State::Slow),
     }
 }
 
@@ -275,6 +323,18 @@ mod tests {
 
     fn heard() -> Transcript {
         Transcript::new("打开终端", 0.9, audio()).expect("识别结果")
+    }
+
+    #[test]
+    fn a_reply_carries_the_transcript_as_a_draft() {
+        let reply = Reply::new(None, Some(heard()));
+        let (text, given, audio) = reply.heard().expect("识别结果");
+        assert_eq!(text, "打开终端");
+        assert!((given - 0.9).abs() < f32::EPSILON);
+        assert_eq!(audio.path, "/run/airy/asr-1.wav");
+        assert_eq!(audio.duration_ms, 1_200);
+        assert!(audio.digest.starts_with("sha256:"));
+        assert!(Reply::new(Some("empty"), None).heard().is_none());
     }
 
     /// 一个按契约应答的假网关；采集直接以固定结果交回，不碰设备。

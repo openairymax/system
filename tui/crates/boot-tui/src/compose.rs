@@ -3,10 +3,14 @@
 // ===========================================================================
 // L2 组合层：按键到文本的唯一出口
 //
-// 输入行有两种显式形态：输入法组合行（F2）与 ASCII 直通行（Ctrl-\）。
-// 两者都不把按键直接当文本——输入法侧只有 commit 应答里的文本才上屏，
-// 直通侧只有 Enter 才把缓冲区交给会话。关闭输入法后键入中文键码不产
-// 字母（AC-B1），靠的就是这条「不提交不出字」的边界。
+// 输入行有三种形态：输入法组合行（F2）、ASCII 直通行（Ctrl-\）与语音
+// 草稿行。三者都不把按键直接当文本——输入法侧只有 commit 应答里的文本
+// 才上屏，直通侧只有 Enter 才把缓冲区交给会话，语音侧只有识别结果落到
+// 草稿行、经用户确认后才成为话语。关闭输入法后键入中文键码不产字母
+// （AC-B1），靠的就是这条「不提交不出字」的边界。
+//
+// 语音草稿与直通共用同一套逐字编辑，差别只在来源：草稿行由识别结果
+// 预填，用户可改可弃，`Esc` 不留下任何 Intent。
 //
 // 组合状态只由守护应答推进，本模块不做任何 I/O：帧循环把应答送进
 // apply，状态机按 Idle／Composing／Commit／Closed 四个结果收敛。这样
@@ -28,6 +32,8 @@ pub enum Mode {
     Ime,
     /// 显式 ASCII 直通行；按键进本地缓冲区，Enter 才成文本。
     Ascii,
+    /// 语音草稿行；识别结果预填缓冲区，确认后才成文本。
+    Voice,
 }
 
 /// 工作线程收到的请求。
@@ -114,6 +120,21 @@ impl Composition {
         before
     }
 
+    /// 识别结果落到草稿行；已有输入行时先整行清掉再预填。
+    ///
+    /// 草稿来源是语音通道而不是按键，因此不走 [`Mode::toggle`]：它不
+    /// 与任何形态互切，只替换当前内容。
+    pub fn offer(&mut self, text: &str) {
+        self.clear();
+        self.mode = Mode::Voice;
+        self.typed.push_str(text.trim());
+    }
+
+    /// 缓冲区是否可逐字编辑（直通与语音草稿共享同一套编辑动作）。
+    pub fn is_editable(&self) -> bool {
+        matches!(self.mode, Mode::Ascii | Mode::Voice)
+    }
+
     /// 关闭输入行并清空两侧状态。
     pub fn close(&mut self) {
         self.clear();
@@ -155,9 +176,9 @@ impl Composition {
         }
     }
 
-    /// 直通模式收一个可打印字节；非打印字节忽略。
+    /// 直通行收一个可打印字节；非打印字节忽略。
     pub fn feed(&mut self, byte: u8) -> bool {
-        if self.mode != Mode::Ascii {
+        if !self.is_editable() {
             return false;
         }
         if !(byte.is_ascii_graphic() || byte == b' ') {
@@ -167,12 +188,12 @@ impl Composition {
         true
     }
 
-    /// 直通模式删一个字符；空缓冲时无动作。
+    /// 直通行删一个字符；空缓冲时无动作。
     pub fn backspace(&mut self) -> bool {
-        self.mode == Mode::Ascii && self.typed.pop().is_some()
+        self.is_editable() && self.typed.pop().is_some()
     }
 
-    /// 直通模式提交缓冲区；空白文本不提交。
+    /// 把缓冲区交给会话；空白文本不提交。
     pub fn submit(&mut self) -> Option<String> {
         let text = self.typed.trim().to_owned();
         if text.is_empty() {
@@ -266,5 +287,27 @@ mod tests {
         edit.toggle(Mode::Ime);
         assert_eq!(edit.apply(&Outcome::Closed), None);
         assert!(!edit.is_open());
+    }
+
+    #[test]
+    fn an_offered_transcript_is_editable() {
+        let mut edit = Composition::new();
+        edit.offer("打开终端 ");
+        assert_eq!(edit.mode(), Mode::Voice);
+        assert_eq!(edit.typed(), "打开终端", "预填时去掉首尾空白");
+        assert!(edit.feed(b'!'));
+        assert!(edit.backspace());
+        assert_eq!(edit.submit(), Some("打开终端".to_owned()));
+        assert_eq!(edit.mode(), Mode::Voice, "提交不清形态，由调用方关闭");
+    }
+
+    #[test]
+    fn an_abandoned_draft_leaves_nothing_behind() {
+        let mut edit = Composition::new();
+        edit.offer("打开终端");
+        edit.close();
+        assert!(!edit.is_open());
+        assert_eq!(edit.typed(), "");
+        assert_eq!(edit.submit(), None);
     }
 }

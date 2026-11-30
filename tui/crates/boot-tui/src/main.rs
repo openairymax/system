@@ -27,7 +27,9 @@ use boot_tui::degrade;
 use boot_tui::display::{notify_ready, Display};
 use boot_tui::exec_link::{self, ExecAsk, ExecLink, ExecReply};
 use boot_tui::frame::{App, FRAME_MS, MAX_BATCH, SLOW_MS};
-use boot_tui::input::{Api, Ime, InputSource, Keys, Refusal, VoiceSource, ASR_SOCKET};
+use boot_tui::input::{
+    Api, Ime, InputSource, Keys, Refusal, VoiceAsk, VoiceReply, VoiceSource, ASR_SOCKET,
+};
 use boot_tui::recover::{self, Exit};
 use boot_tui::session_store::{Record, State, Store};
 use boot_tui::status::{self, Face};
@@ -65,6 +67,7 @@ fn run() -> Result<(), Refusal> {
     save(&store, State::Ready, "first frame");
     let wires = Wires::spawn();
     app.attach_ime(wires.ime.0.clone());
+    app.attach_voice(wires.voice.0.clone());
     let mut api = open_api(&mut app);
     while !app.done() {
         if let Some(sig) = stop.taken() {
@@ -131,14 +134,49 @@ fn watch() -> Receiver<Face> {
     })
 }
 
-/// 在后台探一次语音通道；状态词经通道回传，探不到时如实标不可用。
-fn watch_voice() -> Receiver<Option<String>> {
+/// 起一条语音工作线程：探测、开始、结束都在这里串行完成。
+///
+/// `stop` 最多等满采集窗口（8 秒），远超单帧预算，绝不能进帧循环。
+/// 探测结果作为第一条应答回来，通道不在时状态栏照样标 `asr=unavailable`；
+/// 识别结果经通道回到帧循环，先落草稿行，用户确认后才成为话语。
+fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
+    let (tx, rx) = mpsc::channel::<VoiceAsk>();
+    let (out, replies) = mpsc::channel::<VoiceReply>();
+    let fallback = out.clone();
     let session = format!("boot-tui-{}", std::process::id());
-    watch_thread("voice", Some("unavailable".to_owned()), move |tx| {
-        let mut voice = VoiceSource::new(ASR_SOCKET, session);
-        let word = voice.probe().word().map(str::to_owned);
-        let _ = tx.send(word);
-    })
+    let spawned = thread::Builder::new()
+        .name("voice".to_owned())
+        .spawn(move || {
+            let mut voice = VoiceSource::new(ASR_SOCKET, session);
+            let _ = out.send(VoiceReply::new(voice.probe().word(), None));
+            for ask in rx {
+                if out.send(voice_step(&mut voice, ask)).is_err() {
+                    break;
+                }
+            }
+        });
+    if spawned.is_err() {
+        let _ = fallback.send(VoiceReply::new(Some("unavailable"), None));
+    }
+    (tx, replies)
+}
+
+/// 一条采集请求的应答；`stop` 带回识别结果，其余只带降级词。
+fn voice_step(voice: &mut VoiceSource, ask: VoiceAsk) -> VoiceReply {
+    let state = match ask {
+        VoiceAsk::Start => voice.start().err(),
+        VoiceAsk::Cancel => voice.cancel().err(),
+        VoiceAsk::Stop => {
+            return match voice.stop() {
+                Ok(item) => VoiceReply::new(voice.status(), Some(item)),
+                Err(state) => VoiceReply::new(state.word(), None),
+            };
+        }
+    };
+    match state {
+        Some(state) => VoiceReply::new(state.word(), None),
+        None => VoiceReply::new(voice.status(), None),
+    }
 }
 
 /// 起一条输入法工作线程：请求与应答都走通道，帧循环只做非阻塞收发。
@@ -185,30 +223,20 @@ fn spawn_ime() -> (Sender<Ask>, Receiver<Reply>) {
     (tx, replies)
 }
 
-/// 两条后台探测通道：状态面与语音。
-///
-/// 两者共用「起线程、回一条、主循环非阻塞取」的形态；合成一组后帧函数
-/// 只多一个参数，降级词的上脸顺序也固定下来。
+/// 后台状态面通道：起线程、回一条、主循环非阻塞取。
 struct Signals {
     face: Receiver<Face>,
-    voice: Receiver<Option<String>>,
 }
 
 impl Signals {
     fn spawn() -> Self {
-        Self {
-            face: watch(),
-            voice: watch_voice(),
-        }
+        Self { face: watch() }
     }
 
-    /// 取本帧已到达的状态词；没到的通道保持上一帧的显示。
+    /// 取本帧已到达的状态面；没到就保持上一帧的显示。
     fn take(&self, app: &mut App) {
         if let Ok(next) = self.face.try_recv() {
             app.set_face(next);
-        }
-        if let Ok(word) = self.voice.try_recv() {
-            app.set_asr(word);
         }
     }
 }
@@ -276,12 +304,13 @@ fn intake(app: &mut App, api: &mut Option<Api>) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// 帧循环外接的四条通道：状态面与语音、输入法、执行面。
+/// 帧循环外接的四条通道：状态面、输入法、语音、执行面。
 ///
 /// 收成一组后，帧函数只多一个参数；新增通道也不会把参数表撑爆。
 struct Wires {
     signals: Signals,
     ime: (Sender<Ask>, Receiver<Reply>),
+    voice: (Sender<VoiceAsk>, Receiver<VoiceReply>),
     exec: (Sender<ExecAsk>, Receiver<ExecReply>),
 }
 
@@ -290,6 +319,7 @@ impl Wires {
         Self {
             signals: Signals::spawn(),
             ime: spawn_ime(),
+            voice: spawn_voice(),
             exec: watch_exec(),
         }
     }
@@ -312,6 +342,13 @@ fn pump_ime(app: &mut App, ime: &(Sender<Ask>, Receiver<Reply>)) {
     }
 }
 
+/// 收下这一帧内完成的语音应答；识别结果先落草稿行。
+fn pump_voice(app: &mut App, voice: &(Sender<VoiceAsk>, Receiver<VoiceReply>)) {
+    while let Ok(reply) = voice.1.try_recv() {
+        app.voice_reply(reply);
+    }
+}
+
 /// 一帧：等输入、收意图与状态、把确认的请求交给执行线程、重排版面、
 /// 写出脏行，最后记下帧时。
 fn frame(
@@ -328,6 +365,7 @@ fn frame(
     intake(app, api)?;
     wires.signals.take(app);
     pump_ime(app, &wires.ime);
+    pump_voice(app, &wires.voice);
     pump_exec(app, &wires.exec);
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);

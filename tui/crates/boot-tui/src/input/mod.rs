@@ -37,11 +37,12 @@ pub use ime::{Ime, State as ImeState, CONNECT_MS as IME_CONNECT_MS, READ_MS as I
 pub use intent::{FailKind, Refusal};
 pub use key::{
     key_byte, key_byte_of, KEY_BACKSLASH, KEY_BACKSPACE, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER,
-    KEY_ESC, KEY_F1, KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
+    KEY_ESC, KEY_F1, KEY_F2, KEY_F3, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
 };
 pub use source::{trust_ok, InputSource};
 pub use term::{Keys, Term};
 pub use voice::{
-    State as VoiceState, VoiceSource, CONNECT_MS as VOICE_CONNECT_MS, READ_MS as VOICE_READ_MS,
-    SOCKET as ASR_SOCKET, STOP_MS as VOICE_STOP_MS,
+    Ask as VoiceAsk, Reply as VoiceReply, State as VoiceState, VoiceSource,
+    CONNECT_MS as VOICE_CONNECT_MS, READ_MS as VOICE_READ_MS, SOCKET as ASR_SOCKET,
+    STOP_MS as VOICE_STOP_MS,
 };

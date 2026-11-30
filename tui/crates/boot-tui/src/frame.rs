@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::compose::{Ask, Composition, Mode};
 use crate::dialog::{Dialog, Reply};
 use crate::exec_link::ExecReply;
-use crate::input::{RawBody, RawEvent};
+use crate::input::{RawBody, RawEvent, VoiceAsk, VoiceReply};
 use crate::keymap::{self, Action};
 use crate::layout::{Layout, Rect};
 use crate::paint::Painter;
@@ -54,13 +54,14 @@ const TITLE: &str = "AirymaxOS 极境 · TUI 会话";
 const READY: &str = "会话层已就绪。";
 
 /// 输入通道现状。
-const INPUT: &str = "输入通道：键盘、结构化意图（执行类经确认后执行）。";
+const INPUT: &str = "输入通道：键盘、语音、结构化意图（执行类经确认后执行）。";
 
 /// 按键提示。
-const KEYS: &str = "按键：q / Esc / Ctrl-C 退出，PgUp/PgDn 回看，F5 重绘，F1 命令。";
+const KEYS: &str =
+    "按键：q / Esc / Ctrl-C 退出，F2 输入法，F3 语音，PgUp/PgDn 回看，F5 重绘，F1 命令。";
 
 /// 常态状态栏。
-const FOOT: &str = "q 退出 · PgUp/PgDn 回看 · F1 命令";
+const FOOT: &str = "q 退出 · F2 输入法 · F3 语音 · F1 命令";
 
 /// 回看中的状态栏；位置必须可见，否则用户不知道自己在哪一页。
 const FOOT_BACK: &str = "PgDn/End 回底 · 回看 -";
@@ -95,7 +96,14 @@ pub struct App {
     asr: Option<String>,
     ime: Option<&'static str>,
     edit: Composition,
+    /// 当前语音草稿的置信度；非语音草稿为 `None`。
+    heard: Option<f32>,
+    /// 当前语音草稿的音频引用，确认后随话语留存。
+    heard_ref: Option<AudioRef>,
+    /// 采集是否进行中；F3 第一次置位，第二次置回。
+    rec: bool,
     ime_ask: Option<Sender<Ask>>,
+    voice_ask: Option<Sender<VoiceAsk>>,
     exec: Option<&'static str>,
     confirm: Option<Confirm>,
     asks: VecDeque<(String, String)>,
@@ -123,7 +131,11 @@ impl App {
             asr: None,
             ime: None,
             edit: Composition::new(),
+            heard: None,
+            heard_ref: None,
+            rec: false,
             ime_ask: None,
+            voice_ask: None,
             exec: None,
             confirm: None,
             asks: VecDeque::new(),
@@ -183,7 +195,11 @@ impl App {
                 RawBody::Key(key) => self.on_key(key),
                 RawBody::Structured(value) => dirty |= self.on_intent(event, value),
                 RawBody::Line(text) => dirty |= self.on_line(event, text),
-                RawBody::Transcript { .. } => {}
+                RawBody::Transcript {
+                    text,
+                    confidence,
+                    audio_ref,
+                } => dirty |= self.on_heard(text, *confidence, audio_ref),
             }
         }
         if dirty {
@@ -251,11 +267,76 @@ impl App {
         self.grid.touch_all();
     }
 
+    /// 接上语音工作线程；没有工作线程时 F3 只报告通道不可用。
+    pub fn attach_voice(&mut self, ask: Sender<VoiceAsk>) {
+        self.voice_ask = Some(ask);
+    }
+
+    /// 收下语音工作线程的一条结果：识别结果先进草稿行，确认后才成话语。
+    ///
+    /// `stop` 的应答最多要等满采集窗口，因此只在帧循环里非阻塞取，不在
+    /// 这里发起任何请求。
+    pub fn voice_reply(&mut self, reply: VoiceReply) {
+        self.rec = false;
+        self.set_asr(reply.status.map(str::to_owned));
+        if let Some((text, confidence, audio)) = reply.heard() {
+            self.on_heard(&text, confidence, &audio);
+        }
+        self.grid.touch_all();
+    }
+
+    /// 识别结果落进草稿行；输入行或模态层占用时如实拒绝，不覆盖用户输入。
+    fn on_heard(&mut self, text: &str, confidence: f32, audio: &AudioRef) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            self.record(Role::System, "语音识别结果为空");
+            return true;
+        }
+        if self.confirm.is_some() || self.palette.is_open() || self.edit.is_open() {
+            self.record(Role::System, "语音结果未落入草稿：输入行正忙");
+            return true;
+        }
+        self.edit.offer(text);
+        self.heard = Some(confidence);
+        self.heard_ref = Some(audio.clone());
+        true
+    }
+
+    /// F3：开始或结束一次采集；请求交给工作线程，帧循环不等 `stop`。
+    fn toggle_voice(&mut self) {
+        if self.voice_ask.is_none() {
+            self.record(Role::System, "语音通道不可用（未接线）");
+            self.grid.touch_all();
+            return;
+        }
+        if self.rec {
+            self.rec = false;
+            self.send_voice(VoiceAsk::Stop);
+            self.record(Role::System, "语音采集结束，等待识别…");
+        } else {
+            self.rec = true;
+            self.send_voice(VoiceAsk::Start);
+            self.record(Role::System, "语音采集开始，再按 F3 结束");
+        }
+        self.grid.touch_all();
+    }
+
+    /// 把一条采集请求交给工作线程；没有工作线程时已由 [`App::toggle_voice`] 拦下。
+    fn send_voice(&mut self, ask: VoiceAsk) {
+        if let Some(tx) = &self.voice_ask {
+            let _ = tx.send(ask);
+        }
+    }
+
     /// 打开、切换或关闭输入行；离开输入法形态时清掉对端的组合。
     fn open_edit(&mut self, mode: Mode) {
         let before = self.edit.toggle(mode);
         if before == Mode::Ime && self.edit.mode() != Mode::Ime {
             self.ask(Ask::Reset);
+        }
+        if self.edit.mode() != Mode::Voice {
+            self.heard = None;
+            self.heard_ref = None;
         }
         self.grid.touch_all();
     }
@@ -291,30 +372,58 @@ impl App {
         true
     }
 
-    /// Esc：无论哪一侧都取消本次输入并关闭输入行。
+    /// Esc：无论哪一侧都取消本次输入并关闭输入行；语音草稿不留下 Intent。
     fn cancel_edit(&mut self) {
         if self.edit.mode() == Mode::Ime {
             self.ask(Ask::Reset);
         }
         self.edit.close();
+        self.heard = None;
+        self.heard_ref = None;
         self.grid.touch_all();
     }
 
-    /// 提交：输入法侧发 commit，直通侧把缓冲区交给会话。
+    /// 提交：输入法侧发 commit，草稿侧把缓冲区交给会话。
+    ///
+    /// 语音草稿确认后的产出是一条用户话语，不是动作：它只进会话流，
+    /// 不挂确认框、不提交执行面——语音不绕过审批。
     fn submit_edit(&mut self) {
-        if self.edit.mode() == Mode::Ime {
-            self.ask(Ask::Commit);
-            return;
-        }
-        if let Some(text) = self.edit.submit() {
-            self.land_text(Some(&text));
-            self.grid.touch_all();
+        match self.edit.mode() {
+            Mode::Ime => self.ask(Ask::Commit),
+            Mode::Voice => self.confirm_draft(),
+            _ => {
+                if let Some(text) = self.edit.submit() {
+                    self.land_text(Some(&text));
+                    self.grid.touch_all();
+                }
+            }
         }
     }
 
-    /// 退格：直通侧删一个字符；输入法侧清空本轮组合（协议无逐键删）。
+    /// 确认语音草稿：话语上屏，音频引用作为可回放的凭据随行留存。
+    fn confirm_draft(&mut self) {
+        let Some(text) = self.edit.submit() else {
+            return;
+        };
+        self.land_text(Some(&text));
+        if let Some(audio) = self.heard_ref.take() {
+            self.record(
+                Role::System,
+                format!(
+                    "语音引用 {}ms · {}",
+                    audio.duration_ms,
+                    digest_head(&audio.digest)
+                ),
+            );
+        }
+        self.edit.close();
+        self.heard = None;
+        self.grid.touch_all();
+    }
+
+    /// 退格：草稿侧删一个字符；输入法侧清空本轮组合（协议无逐键删）。
     fn erase_edit(&mut self) {
-        if self.edit.mode() == Mode::Ascii {
+        if self.edit.is_editable() {
             if self.edit.backspace() {
                 self.grid.touch_all();
             }
@@ -325,12 +434,12 @@ impl App {
         self.grid.touch_all();
     }
 
-    /// 一个可打印键：直通侧进本地缓冲，输入法侧交给工作线程。
+    /// 一个可打印键：草稿侧进本地缓冲，输入法侧交给工作线程。
     fn feed_edit(&mut self, key: &crate::input::KeyEvent) {
         let Some(byte) = crate::input::key_byte_of(key) else {
             return;
         };
-        if self.edit.mode() == Mode::Ascii {
+        if self.edit.is_editable() {
             if self.edit.feed(byte) {
                 self.grid.touch_all();
             }
@@ -593,17 +702,32 @@ impl App {
     fn perform(&mut self, action: Action) {
         match action {
             Action::Quit | Action::Cancel => self.quit = true,
-            Action::Redraw => {
-                self.grid.touch_all();
-                self.painter.repaint();
+            Action::Redraw => self.repaint(),
+            Action::Menu => self.palette.toggle(),
+            Action::Voice => self.toggle_voice(),
+            Action::Up | Action::Down | Action::Enter => return,
+            Action::Compose | Action::Ascii => return,
+            Action::PageUp | Action::PageDown | Action::Top | Action::Bottom => {
+                return self.scroll_to(action);
             }
+        }
+        self.grid.touch_all();
+    }
+
+    /// 整屏重画：版面清空交给下一帧，绘制器丢掉脏行记录。
+    fn repaint(&mut self) {
+        self.grid.touch_all();
+        self.painter.repaint();
+    }
+
+    /// 回看动作；只有上下页与首尾四键到这里，其余动作原样忽略。
+    fn scroll_to(&mut self, action: Action) {
+        match action {
             Action::PageUp => self.scroll.page_up(),
             Action::PageDown => self.scroll.page_dn(),
             Action::Top => self.scroll.home(),
             Action::Bottom => self.scroll.tail(),
-            Action::Menu => self.palette.toggle(),
-            Action::Up | Action::Down | Action::Enter => return,
-            Action::Compose | Action::Ascii => return,
+            _ => return,
         }
         self.grid.touch_all();
     }
@@ -674,6 +798,9 @@ impl App {
             format!("{FOOT_BACK}{}", self.scroll.back())
         };
         let mut foot = String::new();
+        if self.rec {
+            foot.push_str("asr=rec · ");
+        }
         if let Some(word) = &self.exec {
             foot.push_str(&format!("exec={word} · "));
         }
@@ -700,13 +827,23 @@ impl App {
         );
     }
 
-    /// 输入行文字：输入法侧给全拼与候选，直通侧给缓冲区。
+    /// 输入行文字：输入法侧给全拼与候选，草稿侧给带置信度的缓冲区。
     fn edit_text(&self) -> String {
         match self.edit.mode() {
             Mode::Closed => String::new(),
             Mode::Ascii => format!("直通：{}▏（Enter 提交 · Esc 取消）", self.edit.typed()),
+            Mode::Voice => self.draft_text(),
             Mode::Ime => self.ime_text(),
         }
+    }
+
+    /// 语音草稿行：置信度与待确认文本；确认前不产生任何话语。
+    fn draft_text(&self) -> String {
+        let head = match self.heard {
+            Some(given) => format!("语音 {:.0}%：", given * 100.0),
+            None => "语音：".to_owned(),
+        };
+        format!("{head}{}▏（Enter 确认 · Esc 放弃）", self.edit.typed())
     }
 
     /// 输入法组合行：全拼、候选与降级词；无候选时如实写「无候选」。
@@ -1432,5 +1569,112 @@ mod tests {
         app.step(&[key(KEY_ESC, false)]);
         assert!(!app.edit.is_open());
         assert_eq!(asks.try_recv(), Ok(Ask::Reset));
+    }
+
+    /// 一条语音识别结果；音频引用按网关契约带摘要与前缀。
+    fn heard(text: &str, confidence: f32) -> RawEvent {
+        RawEvent {
+            trace_id: TraceId([7; 16]),
+            source: SourceKind::Voice,
+            trust: Trust::T2,
+            at: MonoTime(0),
+            body: RawBody::Transcript {
+                text: text.to_owned(),
+                confidence,
+                audio_ref: AudioRef {
+                    path: "/run/airy/asr-7.wav".to_owned(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    duration_ms: 1_200,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn a_transcript_opens_a_draft_that_lands_only_on_enter() {
+        let mut app = wide();
+        app.step(&[heard("打开终端", 0.92)]);
+        assert_eq!(app.edit.mode(), Mode::Voice);
+        assert_eq!(app.edit.typed(), "打开终端");
+        app.draw();
+        assert!(text(&app).contains("语音 92%：打开终端▏"));
+        app.step(&[event(crate::input::key_byte(b'!').expect("可打印键"))]);
+        assert_eq!(app.edit.typed(), "打开终端!");
+        app.step(&[key(KEY_ENTER, false)]);
+        assert!(!app.edit.is_open());
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("打开终端!"), "话语以确认后的文本上屏");
+        assert!(
+            screen.contains("语音引用 1200ms · aaaaaaaa"),
+            "音频引用随行留存"
+        );
+    }
+
+    #[test]
+    fn an_abandoned_draft_leaves_no_words() {
+        let mut app = wide();
+        app.step(&[heard("删除数据", 0.88)]);
+        app.step(&[key(KEY_ESC, false)]);
+        assert!(!app.edit.is_open());
+        app.draw();
+        let screen = text(&app);
+        assert!(!screen.contains("删除数据"), "放弃的草稿不得进会话");
+        assert!(!screen.contains("语音引用"));
+    }
+
+    #[test]
+    fn a_busy_line_refuses_the_transcript_by_name() {
+        let mut app = wide();
+        app.step(&[key(KEY_BACKSLASH, true)]);
+        app.step(&[event(crate::input::key_byte(b'x').expect("可打印键"))]);
+        app.step(&[heard("打开终端", 0.9)]);
+        assert_eq!(app.edit.mode(), Mode::Ascii);
+        assert_eq!(app.edit.typed(), "x", "用户输入不被语音结果覆盖");
+        app.draw();
+        assert!(text(&app).contains("语音结果未落入草稿"));
+    }
+
+    #[test]
+    fn an_empty_transcript_is_named() {
+        let mut app = wide();
+        app.step(&[heard("  ", 0.0)]);
+        assert!(!app.edit.is_open());
+        app.draw();
+        assert!(text(&app).contains("语音识别结果为空"));
+    }
+
+    #[test]
+    fn f3_starts_and_stops_one_capture() {
+        let mut app = wide();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.attach_voice(tx);
+        app.step(&[key(crate::input::KEY_F3, false)]);
+        assert_eq!(rx.try_recv(), Ok(VoiceAsk::Start));
+        app.draw();
+        assert!(text(&app).contains("asr=rec"));
+        app.step(&[key(crate::input::KEY_F3, false)]);
+        assert_eq!(rx.try_recv(), Ok(VoiceAsk::Stop));
+        assert!(!app.rec);
+    }
+
+    #[test]
+    fn a_missing_voice_channel_is_named_on_f3() {
+        let mut app = wide();
+        app.step(&[key(crate::input::KEY_F3, false)]);
+        app.draw();
+        assert!(text(&app).contains("语音通道不可用"));
+    }
+
+    #[test]
+    fn a_voice_reply_clears_the_capture_flag() {
+        let mut app = wide();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.attach_voice(tx);
+        app.step(&[key(crate::input::KEY_F3, false)]);
+        app.voice_reply(VoiceReply::new(Some("busy"), None));
+        assert!(!app.rec);
+        app.draw();
+        assert!(text(&app).contains("asr=busy"));
     }
 }

@@ -17,7 +17,7 @@
 
 use crate::input::{
     KeyAction, KeyEvent, KEY_BACKSLASH, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1,
-    KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
+    KEY_F2, KEY_F3, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
 };
 
 /// 会话层能执行的动作。
@@ -49,6 +49,8 @@ pub enum Action {
     Compose,
     /// 打开或关闭显式 ASCII 直通行。
     Ascii,
+    /// 开始或结束一次语音采集；识别结果先进草稿行。
+    Voice,
 }
 
 /// 把一次按键翻译成动作；未绑定或松键返回 `None`。
@@ -71,13 +73,15 @@ fn quit_chord(key: &KeyEvent) -> Option<Action> {
     }
 }
 
-/// 输入区的两个显式入口：F2 进输入法组合，Ctrl-\ 进 ASCII 直通。
+/// 输入区的三个显式入口：F2 进输入法组合，Ctrl-\ 进 ASCII 直通，
+/// F3 开始或结束语音采集。
 ///
 /// 直通必须是显式切换——隐式把按键当字母，就等于绕过输入法，
 /// 关闭输入法后键入中文键码仍会产字母（AC-B1 判负）。
 fn input_chord(key: &KeyEvent) -> Option<Action> {
     match (key.code, key.mods.ctrl, key.mods.alt) {
         (KEY_F2, false, false) => Some(Action::Compose),
+        (KEY_F3, false, false) => Some(Action::Voice),
         (KEY_BACKSLASH, true, _) => Some(Action::Ascii),
         _ => None,
     }
@@ -114,7 +118,7 @@ mod tests {
     use super::{lookup, Action};
     use crate::input::{
         KeyAction, KeyEvent, Mods, KEY_BACKSLASH, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC,
-        KEY_F1, KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
+        KEY_F1, KEY_F2, KEY_F3, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
     };
 
     fn press(code: u16, mods: Mods) -> Option<Action> {
@@ -153,6 +157,7 @@ mod tests {
     #[test]
     fn the_input_chords_are_explicit() {
         assert_eq!(press(KEY_F2, Mods::default()), Some(Action::Compose));
+        assert_eq!(press(KEY_F3, Mods::default()), Some(Action::Voice));
         assert_eq!(
             press(
                 KEY_BACKSLASH,

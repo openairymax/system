@@ -36,6 +36,7 @@ pub const KEY_HOME: u16 = 102;
 pub const KEY_F1: u16 = 59;
 /// F2；打开或关闭输入法组合行。
 pub const KEY_F2: u16 = 60;
+/// F3；开始或结束一次语音采集。
 pub const KEY_F3: u16 = 61;
 pub const KEY_F4: u16 = 62;
 /// F5；整屏重画。
