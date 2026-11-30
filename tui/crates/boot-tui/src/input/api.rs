@@ -251,13 +251,11 @@ impl Api {
                 None => break,
             };
             match pull {
-                Pull::Line(text) if self.pending.len() >= PENDING => {
-                    if !self.overflow(&text) {
-                        self.client = None;
+                Pull::Line(text) => {
+                    if !self.admit_line(peer, text) {
+                        break;
                     }
-                    break;
                 }
-                Pull::Line(text) => self.offer(peer, text),
                 Pull::Idle => break,
                 Pull::Gone => {
                     self.client = None;
@@ -269,6 +267,18 @@ impl Api {
                 }
             }
         }
+    }
+
+    /// 一行新输入：未满则入队并继续读，满则回 `busy` 后停止当前轮读取。
+    fn admit_line(&mut self, peer: Peer, text: String) -> bool {
+        if self.pending.len() < PENDING {
+            self.offer(peer, text);
+            return true;
+        }
+        if !self.overflow(&text) {
+            self.client = None;
+        }
+        false
     }
 
     /// 满额时的新到行：重试静默丢弃，其余回一行 `busy`；写不出去即断链。
