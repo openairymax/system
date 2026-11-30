@@ -113,7 +113,13 @@ impl<S: Copy> Client<S> {
         }
         let state = match handshake(self) {
             Ok(()) => ready,
-            Err(state) => state,
+            Err(state) => {
+                // 握手失败留下的半开连接不可再用：留着它，下一次 `probe`
+                // 会因为 `link.is_some()` 直接回报旧状态，守护恢复后再也
+                // 接不回来。丢连接让下一次探测重新建连。
+                self.cut();
+                state
+            }
         };
         self.mark(state)
     }
@@ -166,5 +172,43 @@ fn decide(error: std::io::Error) -> Trouble {
             Trouble::Missing
         }
         _ => Trouble::Slow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Probe {
+        Idle,
+        Ready,
+        Slow,
+    }
+
+    /// 连上之后握手失败：半开连接必须丢掉，下一次探测才有机会重连。
+    #[test]
+    fn a_failed_handshake_leaves_nothing_to_reuse() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "boot-tui-link-{}-{}.sock",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let _listener = UnixListener::bind(&path).expect("可监听");
+        let mut client = Client::new(&path, "s-0", Probe::Idle);
+        let state = client.probe(Probe::Ready, |core| {
+            core.attach(Duration::from_millis(10))
+                .map_err(|_| Probe::Slow)?;
+            Err(Probe::Slow)
+        });
+        assert_eq!(state, Probe::Slow);
+        assert!(client.link().is_none(), "握手失败不得留下可复用连接");
+        let _ = std::fs::remove_file(&path);
     }
 }
