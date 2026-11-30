@@ -10,9 +10,10 @@
 //
 // 适配器只做 schema 校验与背压（§10.2）：通过的行变成 Structured 事件，失败
 // 的行按 §7 记一条带 trace_id 的拒绝记录，同一会话继续；只有帧损坏或对端关
-// 闭才断开。背压按 §3.3：同一连接最多积压 8 条尚未取走的请求，满额后不再读
-// socket，对端由内核缓冲感知写入阻塞。契约没有定义应答帧，本模块不回写任何
-// 响应，结果引用由执行侧按 trace_id 返回。
+// 闭才断开。背压按 §3.3：同一连接最多积压 8 条尚未取走的请求；满额时对下一
+// 条已到的请求回一行 busy／-EAGAIN 拒绝帧（字段与执行面应答同名），随后停止
+// 读取，其余留在内核缓冲。受理不另发回执：`trace_id` 即结果引用，执行侧按它
+// 去重并复用同一次执行。
 //
 // 契约只规定传输形态而不给路径；本版统一约定为 `/run/airy/input.sock`，与
 // IME 的 `/run/airy/ime.sock` 同目录，便于同一套运行时目录权限管理。
@@ -23,7 +24,7 @@
 //! C3 外接结构化输入：Unix socket + JSON Lines。
 
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
@@ -43,7 +44,7 @@ pub const SOCKET: &str = "/run/airy/input.sock";
 /// 单条请求的字节上限；超过即视为帧损坏。
 pub const MAX_FRAME: usize = 64 * 1024;
 
-/// 单连接未完成请求上限（§3.3）；满额后停止读取，形成背压。
+/// 单连接未完成请求上限（§3.3）；满额后对新到请求回 `busy`。
 pub const PENDING: usize = 8;
 
 /// 单次读取的字节上限；按键量级的突发远小于此值。
@@ -139,6 +140,33 @@ impl Client {
             Err(_) => Pull::Bad(Refusal::invalid("utf8")),
         }
     }
+
+    /// 回一行拒绝帧；字段与执行面应答同名，写不出去即判连接不可用。
+    fn refuse(&mut self, trace: TraceId, refusal: &Refusal) -> bool {
+        let Ok(line) = serde_json::to_string(&serde_json::json!({
+            "trace": trace.to_hex(),
+            "status": refusal.status(),
+            "errno": refusal.errno(),
+            "advice": refusal.advice(),
+            "detail": refusal.detail(),
+        })) else {
+            return false;
+        };
+        self.push(line.as_bytes()) && self.push(b"\n")
+    }
+
+    /// 非阻塞写完一段；部分写继续，被信号打断重试，其余一律判失败。
+    fn push(&mut self, mut data: &[u8]) -> bool {
+        while !data.is_empty() {
+            match self.stream.write(data) {
+                Ok(0) => return false,
+                Ok(got) => data = &data[got..],
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
 }
 
 /// C3 输入源：独占一个 Unix socket，逐行产出结构化事件。
@@ -210,8 +238,11 @@ impl Api {
     }
 
     /// 读入并校验，直到积压达到上限或没有完整行。
+    ///
+    /// 满额时再读一条：它不是积压的一部分，回 `busy` 后停止读取，余下留给
+    /// 内核缓冲。这样第 9 条得到明确的 `-EAGAIN`，而不是无声阻塞。
     fn fill(&mut self) {
-        while self.pending.len() < PENDING {
+        loop {
             let Some(peer) = self.client.as_ref().map(|client| client.peer) else {
                 break;
             };
@@ -220,6 +251,12 @@ impl Api {
                 None => break,
             };
             match pull {
+                Pull::Line(text) if self.pending.len() >= PENDING => {
+                    if !self.overflow(&text) {
+                        self.client = None;
+                    }
+                    break;
+                }
                 Pull::Line(text) => self.offer(peer, text),
                 Pull::Idle => break,
                 Pull::Gone => {
@@ -231,6 +268,19 @@ impl Api {
                     break;
                 }
             }
+        }
+    }
+
+    /// 满额时的新到行：重试静默丢弃，其余回一行 `busy`；写不出去即断链。
+    fn overflow(&mut self, text: &str) -> bool {
+        let trace = trace_of(text).unwrap_or_else(|| self.clock.next());
+        if self.seen.contains(&trace) {
+            return true;
+        }
+        let refusal = Refusal::busy(self.pending.len());
+        match self.client.as_mut() {
+            Some(client) => client.refuse(trace, &refusal),
+            None => false,
         }
     }
 
@@ -354,9 +404,15 @@ fn level_of(uid: u32, declared: Trust) -> Result<Trust, Refusal> {
     Ok(declared)
 }
 
+/// 从一行原文里取 `trace_id`；取不到时由调用方另配，拒绝帧仍可回。
+fn trace_of(text: &str) -> Option<TraceId> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    TraceId::parse(value.get("trace_id")?.as_str()?).ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::PathBuf;
     use std::thread;
     use std::time::Duration;
@@ -389,6 +445,24 @@ mod tests {
         client.write_all(text.as_bytes()).expect("写入");
         client.write_all(b"\n").expect("换行");
         client
+    }
+
+    /// 读一行应答；超时或对端关闭时返回 `None`。
+    fn read_line(stream: &mut UnixStream) -> Option<String> {
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            match stream.read(&mut byte) {
+                Ok(1) => {
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                }
+                _ => return None,
+            }
+        }
+        String::from_utf8(buf).ok()
     }
 
     /// 反复取事件与拒绝记录，直到数量满足或超时。
@@ -540,12 +614,65 @@ mod tests {
             body.push('\n');
         }
         let mut client = connect(&path);
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("设置读超时");
         client.write_all(body.as_bytes()).expect("写入");
         thread::sleep(Duration::from_millis(20));
         let first = api.drain(64).expect("读取不得失败");
         assert_eq!(first.len(), PENDING, "一次不得取走超过积压上限的请求");
-        let (rest, _) = collect(&mut api, 12 - PENDING, 0);
-        assert_eq!(first.len() + rest.len(), 12, "余下请求随后逐条送达");
+        let busy = read_line(&mut client).expect("第 9 条应收到拒绝帧");
+        let value: Value = serde_json::from_str(&busy).expect("拒绝帧是 JSON");
+        assert_eq!(value["status"], "busy");
+        assert_eq!(value["errno"], -11, "EAGAIN");
+        assert_eq!(value["trace"], format!("{:032x}", 9));
+        let (rest, _) = collect(&mut api, 3, 0);
+        assert_eq!(rest.len(), 3, "满额期间余下请求留在内核缓冲");
+        client
+            .write_all(format!("{}\n", line(&format!("{:032x}", 9), "T1", "api")).as_bytes())
+            .expect("重试");
+        let (retry, _) = collect(&mut api, 1, 0);
+        assert_eq!(retry.len(), 1, "重试后第 9 条恰好一次");
+        assert_eq!(retry[0].trace_id.to_hex(), format!("{:032x}", 9));
+    }
+
+    #[test]
+    fn a_sixty_four_burst_loses_and_duplicates_nothing() {
+        let path = socket("burst");
+        let mut api = Api::at(&path).expect("创建入口");
+        let traces: Vec<String> = (1..=64u32).map(|seq| format!("{seq:032x}")).collect();
+        let mut body = String::new();
+        for trace in &traces {
+            body.push_str(&line(trace, "T1", "api"));
+            body.push('\n');
+        }
+        let mut client = connect(&path);
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("设置读超时");
+        client.write_all(body.as_bytes()).expect("写入");
+        let mut got = std::collections::BTreeSet::new();
+        let mut retry: Vec<String> = Vec::new();
+        for _ in 0..400 {
+            for event in api.drain(PENDING).expect("读取不得失败") {
+                got.insert(event.trace_id.to_hex());
+            }
+            while let Some(text) = read_line(&mut client) {
+                let value: Value = serde_json::from_str(&text).expect("拒绝帧是 JSON");
+                assert_eq!(value["status"], "busy");
+                retry.push(value["trace"].as_str().expect("trace").to_string());
+            }
+            if retry.is_empty() && got.len() == traces.len() {
+                break;
+            }
+            for trace in retry.drain(..) {
+                client
+                    .write_all(format!("{}\n", line(&trace, "T1", "api")).as_bytes())
+                    .expect("重试");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(got.len(), traces.len(), "重试后每个 trace 恰好一次");
     }
 
     #[test]
