@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 
 use airy_tui_exec::proto::Answered;
 use intent::route::{decide, Reason, Verdict};
-use intent::{Intent, PayloadKind, Trust};
+use intent::{AudioRef, Intent, PayloadKind, Trust};
 use serde_json::Value;
 
 use crate::dialog::{Dialog, Reply};
@@ -234,7 +234,10 @@ impl App {
         self.grid.touch_all();
     }
 
-    /// 一条结构化意图：执行类走确认，文本与音频引用如实说明去向。
+    /// 一条结构化意图：执行类走确认，文本与音频引用落到会话面。
+    ///
+    /// 文本与音频引用不是动作：前者是 IME 或语音确认后的用户话语，后者是
+    /// 回放要用的引用记录。两者都只进会话，不挂确认框、不提交执行面。
     fn on_intent(&mut self, event: &RawEvent, value: &Value) -> bool {
         let Ok(intent) = serde_json::from_value::<Intent>(value.clone()) else {
             self.record(Role::System, "结构化意图不可解析");
@@ -243,13 +246,36 @@ impl App {
         match intent.payload.kind {
             PayloadKind::Structured => self.offer_exec(&intent, event.trust),
             PayloadKind::Text => {
-                self.record(Role::System, "文本意图暂未接入执行面");
+                self.land_text(intent.payload.text.as_deref());
                 true
             }
             PayloadKind::AudioRef => {
-                self.record(Role::System, "音频引用暂未接入执行面");
+                self.land_audio(intent.payload.audio_ref.as_ref());
                 true
             }
+        }
+    }
+
+    /// 文本意图：去空白后按用户话语上屏；空文本是明确的失败路径。
+    fn land_text(&mut self, text: Option<&str>) {
+        match text.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => self.record(Role::User, text),
+            None => self.record(Role::System, "文本意图缺少文本"),
+        }
+    }
+
+    /// 音频引用意图：只显示时长与摘要头，路径与全文留在意图记录里。
+    fn land_audio(&mut self, audio: Option<&AudioRef>) {
+        match audio {
+            Some(audio) => self.record(
+                Role::User,
+                format!(
+                    "[语音 {}ms · {}]",
+                    audio.duration_ms,
+                    digest_head(&audio.digest)
+                ),
+            ),
+            None => self.record(Role::System, "音频引用缺少引用"),
         }
     }
 
@@ -619,6 +645,14 @@ fn reason_word(reason: Reason) -> &'static str {
     }
 }
 
+/// 摘要前八位；去掉 `sha256:` 前缀，不足八位则原样返回。
+fn digest_head(digest: &str) -> &str {
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    hex.char_indices()
+        .nth(8)
+        .map_or(hex, |(end, _)| &hex[..end])
+}
+
 /// 面板下边框。
 fn bottom_rule(inner: u16) -> String {
     format!("└{}┘", "─".repeat(usize::from(inner)))
@@ -866,6 +900,13 @@ mod tests {
         )
     }
 
+    /// 一条音频引用意图。
+    fn audio_intent() -> RawEvent {
+        structured(
+            r#"{"schema":"airy.intent/1","trace_id":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","ts":"2026-11-17T10:02:11+08:00","source":{"kind":"api","device":"sock"},"trust":{"level":"T1","principal":"uid:1000"},"session":{"mode":"tui","id":"s-1"},"payload":{"kind":"audio-ref","audio_ref":{"path":"asr/s-1.wav","digest":"sha256:a1b2c3d4e5f60718","duration_ms":1200}}}"#,
+        )
+    }
+
     /// 把一条意图 JSON 包成 C3 来源的结构化事件。
     fn structured(text: &str) -> RawEvent {
         let value = serde_json::from_str(text).expect("意图可解析");
@@ -932,11 +973,45 @@ mod tests {
     }
 
     #[test]
-    fn a_text_intent_says_so_instead_of_vanishing() {
+    fn a_text_intent_lands_as_the_users_words() {
         let mut app = app();
         app.step(&[text_intent()]);
         app.draw();
-        assert!(text(&app).contains("文本意图暂未接入执行面"));
+        let screen = text(&app);
+        assert!(screen.contains("[你]") || screen.contains("你 ·"));
+        assert!(screen.contains("看看磁盘"));
+        assert!(!screen.contains("暂未接入"));
+    }
+
+    #[test]
+    fn a_text_intent_without_text_is_named() {
+        let mut app = app();
+        app.step(&[structured(
+            r#"{"schema":"airy.intent/1","trace_id":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","ts":"2026-11-17T10:02:11+08:00","source":{"kind":"api","device":"sock"},"trust":{"level":"T1","principal":"uid:1000"},"session":{"mode":"tui","id":"s-1"},"payload":{"kind":"text"}}"#,
+        )]);
+        app.draw();
+        assert!(text(&app).contains("文本意图缺少文本"));
+    }
+
+    #[test]
+    fn an_audio_intent_lands_as_a_reference() {
+        let mut app = app();
+        app.step(&[audio_intent()]);
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("1200ms"));
+        assert!(screen.contains("a1b2c3d4"));
+        assert!(!screen.contains("暂未接入"));
+    }
+
+    #[test]
+    fn an_audio_intent_without_ref_is_named() {
+        let mut app = app();
+        app.step(&[structured(
+            r#"{"schema":"airy.intent/1","trace_id":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","ts":"2026-11-17T10:02:11+08:00","source":{"kind":"api","device":"sock"},"trust":{"level":"T1","principal":"uid:1000"},"session":{"mode":"tui","id":"s-1"},"payload":{"kind":"audio-ref"}}"#,
+        )]);
+        app.draw();
+        assert!(text(&app).contains("音频引用缺少引用"));
     }
 
     #[test]
