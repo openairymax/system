@@ -22,6 +22,10 @@ use intent::Refusal;
 use serde::de::DeserializeOwned;
 
 /// 契约载荷的统一解码路径：解析失败折成失败表的 invalid。
+///
+/// 失败原因要直接上屏，因此带一层中文前缀：用户看到的是「契约载荷不合规」
+/// 这一件事，后面的 serde 原文只用来定位哪一处不合规。
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
-    serde_json::from_slice(bytes).map_err(Refusal::invalid)
+    serde_json::from_slice(bytes)
+        .map_err(|err| Refusal::invalid(format!("契约载荷不合规：{err}")))
 }

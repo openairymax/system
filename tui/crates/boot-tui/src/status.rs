@@ -7,9 +7,13 @@
 // 已冻结的 `--json` 契约，本模块只做「起进程、收 stdout、交给适配层」，
 // 不重算任何判据——重算就会与生产侧口径分叉。
 //
-// 失败必须写在脸上。命令不存在、退出码非零、输出不合契约，都是状态面
+// 失败必须写在脸上。命令不存在、输出不合契约、进程被信号终止，都是状态面
 // 的一行文字，而不是被吞掉后照样显示绿色：开机时看不到原因，用户只能
 // 看到「一切正常」的假象，这比直接报错更难查。
+//
+// 契约命令的退出码是结论摘要（0 完整、3 部分、1 不可用），不是成败判据：
+// 三种都会带载荷。把非零当失败，会让「软实时」这种正常结论在界面上伪装成
+// 故障，用户看到的是命令报错而不是机器状态。
 //
 // 起进程在主线程之外：探针在异常机器上可能长时间不回，帧循环不能跟着
 // 停摆。结果通过通道回传，读到之前状态面显示「读取中」。
@@ -171,6 +175,10 @@ fn yes_no(value: bool) -> &'static str {
 }
 
 /// 执行一条只读契约命令并收下 stdout。
+///
+/// 载荷本身就是结论，退出码只是给 shell 的摘要（0 完整、3 部分、1 不可用），
+/// 三者都带载荷。只有载荷缺席才把退出码当失败原因：那时能把「命令没跑起来」
+/// 与「机器处于降级」区分开。
 fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
     let out = Command::new(bin).args(args).output().map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
@@ -179,13 +187,13 @@ fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
             Refusal::invalid(format!("{bin} 无法执行：{err}"))
         }
     })?;
-    if !out.status.success() {
-        return Err(Refusal::invalid(format!(
-            "{bin} 退出码 {}",
-            out.status.code().unwrap_or(-1)
-        )));
+    if !out.stdout.is_empty() {
+        return Ok(out.stdout);
     }
-    Ok(out.stdout)
+    Err(Refusal::invalid(format!(
+        "{bin} 退出码 {} 且无输出",
+        out.status.code().unwrap_or(-1)
+    )))
 }
 
 #[cfg(test)]
@@ -231,5 +239,11 @@ mod tests {
     fn a_non_zero_exit_is_reported_with_its_code() {
         let err = run("sh", &["-c", "exit 3"]).unwrap_err();
         assert!(err.detail().contains("退出码 3"), "{}", err.detail());
+    }
+
+    #[test]
+    fn a_payload_outweighs_its_summary_code() {
+        let raw = run("sh", &["-c", "printf '{}'; exit 3"]).expect("载荷");
+        assert_eq!(raw, b"{}");
     }
 }
