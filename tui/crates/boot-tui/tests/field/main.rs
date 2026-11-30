@@ -66,14 +66,17 @@ const CASES: [&str; 8] = [
 ];
 /// 0.0.5 出厂能力面可触发的格。
 ///
-/// 本版随包只有 `boot-tui`、`airy-session-pick`、`airy-session-mode` 三个
-/// 可执行文件，输入面是键盘单通道；这四格都能在该能力面上直接触发。
+/// 这四格只依赖键盘单通道与状态面自身，任意一台装了本版系统包的机器都能
+/// 直接触发。判定词与触发条件都在既有界面上可见，记录因此是可复核的读数，
+/// 不是操作者的转述。
 const RELEASE_CASES: [&str; 4] = ["probe-stale", "render-slow", "tty-small", "display-zh"];
-/// 随 IME／ASR 通道交付的四格。
+/// 待通道降级读数接到界面上后纳入的四格。
 ///
-/// `boot-ime` 常驻进程与 `asr-gateway` 通道属施工图纸 N2／N3 泳道（D27 起），
-/// 本版不随包；对应四格在实机上只能记 `unavailable`，不计入覆盖。通道随包
-/// 的那次提交把名字移入 `RELEASE_CASES`，其余不变。
+/// `boot-ime` 与 `asr-gateway` 已随系统包发行，但四格需要的读数没有全部
+/// 可见：词典缺失只落 journal（客户端没有对应状态词），未知注入通道也没有
+/// 对外读数，重连与 ASR 的可观测面同样没有实机用例。此时把这四格写进
+/// 覆盖，只会得到「记录在、现象没看见」的纸面通过。接线完成的那次提交把
+/// 名字移入 `RELEASE_CASES`，其余不变。
 const DEFERRED: [&str; 4] = [
     "ime-recover",
     "ime-no-dict",
