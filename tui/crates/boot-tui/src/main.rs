@@ -21,6 +21,8 @@ use std::thread;
 use std::time::Instant;
 
 use airy_tui_exec::proto;
+use boot_ime::reply::Outcome;
+use boot_tui::compose::{Ask, Reply};
 use boot_tui::degrade;
 use boot_tui::display::{notify_ready, Display};
 use boot_tui::exec_link::{self, ExecAsk, ExecLink, ExecReply};
@@ -61,9 +63,9 @@ fn run() -> Result<(), Refusal> {
         app.show_recovery(&gone);
     }
     save(&store, State::Ready, "first frame");
-    let signals = Signals::spawn();
+    let wires = Wires::spawn();
+    app.attach_ime(wires.ime.0.clone());
     let mut api = open_api(&mut app);
-    let exec = watch_exec();
     while !app.done() {
         if let Some(sig) = stop.taken() {
             save(
@@ -73,7 +75,7 @@ fn run() -> Result<(), Refusal> {
             );
             return Ok(());
         }
-        frame(&mut app, &mut keys, &mut api, &mut display, &signals, &exec)?;
+        frame(&mut app, &mut keys, &mut api, &mut display, &wires)?;
     }
     save(&store, State::Done, "quit");
     Ok(())
@@ -139,27 +141,57 @@ fn watch_voice() -> Receiver<Option<String>> {
     })
 }
 
-/// 在后台探一次输入法会话；状态词经通道回传，就绪时不加词。
+/// 起一条输入法工作线程：请求与应答都走通道，帧循环只做非阻塞收发。
 ///
-/// 输入法退出后键入不产字，状态栏必须给出 `ime=down`；会话能否重启由
-/// 输入法自身的单元守护负责，这里只如实呈现，不做二次拉起。
-fn watch_ime() -> Receiver<Option<&'static str>> {
+/// 一次往返最多等到 50ms，超过单帧预算，所以绝不能进帧循环。工作线程
+/// 串行处理请求，顺序与用户按键顺序一致；探测结果作为第一条应答回来，
+/// 输入法不在时状态栏照样能看到 `ime=down`，键位不产字（AC-B1）。
+fn spawn_ime() -> (Sender<Ask>, Receiver<Reply>) {
+    let (tx, rx) = mpsc::channel::<Ask>();
+    let (out, replies) = mpsc::channel::<Reply>();
+    let fallback = out.clone();
     let session = format!("boot-tui-{}", std::process::id());
-    watch_thread("ime", Some("down"), move |tx| {
-        let mut ime = Ime::new(boot_ime::SOCKET, session);
-        ime.probe();
-        let _ = tx.send(ime.status());
-    })
+    let spawned = thread::Builder::new()
+        .name("ime".to_owned())
+        .spawn(move || {
+            let mut ime = Ime::new(boot_ime::SOCKET, session);
+            ime.probe();
+            let _ = out.send(Reply {
+                status: ime.status(),
+                outcome: None,
+            });
+            for ask in rx {
+                let outcome = match ask {
+                    Ask::Key(byte) => ime.key(char::from(byte).to_string()),
+                    Ask::Select(at) => ime.select(at),
+                    Ask::Commit => ime.commit().map(Outcome::Commit),
+                    Ask::Reset => ime.reset(),
+                };
+                let reply = Reply {
+                    status: ime.status(),
+                    outcome,
+                };
+                if out.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+    if spawned.is_err() {
+        let _ = fallback.send(Reply {
+            status: Some("down"),
+            outcome: None,
+        });
+    }
+    (tx, replies)
 }
 
-/// 三条后台探测通道：状态面、语音、输入法。
+/// 两条后台探测通道：状态面与语音。
 ///
-/// 三者共用「起线程、回一条、主循环非阻塞取」的形态；合成一组后帧函数
+/// 两者共用「起线程、回一条、主循环非阻塞取」的形态；合成一组后帧函数
 /// 只多一个参数，降级词的上脸顺序也固定下来。
 struct Signals {
     face: Receiver<Face>,
     voice: Receiver<Option<String>>,
-    ime: Receiver<Option<&'static str>>,
 }
 
 impl Signals {
@@ -167,7 +199,6 @@ impl Signals {
         Self {
             face: watch(),
             voice: watch_voice(),
-            ime: watch_ime(),
         }
     }
 
@@ -178,9 +209,6 @@ impl Signals {
         }
         if let Ok(word) = self.voice.try_recv() {
             app.set_asr(word);
-        }
-        if let Ok(word) = self.ime.try_recv() {
-            app.set_ime(word);
         }
     }
 }
@@ -248,6 +276,25 @@ fn intake(app: &mut App, api: &mut Option<Api>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// 帧循环外接的四条通道：状态面与语音、输入法、执行面。
+///
+/// 收成一组后，帧函数只多一个参数；新增通道也不会把参数表撑爆。
+struct Wires {
+    signals: Signals,
+    ime: (Sender<Ask>, Receiver<Reply>),
+    exec: (Sender<ExecAsk>, Receiver<ExecReply>),
+}
+
+impl Wires {
+    fn spawn() -> Self {
+        Self {
+            signals: Signals::spawn(),
+            ime: spawn_ime(),
+            exec: watch_exec(),
+        }
+    }
+}
+
 /// 把已确认的请求交给执行线程，并收下这一帧内完成的回执。
 fn pump_exec(app: &mut App, exec: &(Sender<ExecAsk>, Receiver<ExecReply>)) {
     for (action, trace) in app.take_asks() {
@@ -258,6 +305,13 @@ fn pump_exec(app: &mut App, exec: &(Sender<ExecAsk>, Receiver<ExecReply>)) {
     }
 }
 
+/// 收下这一帧内完成的输入法应答；提交文本由 App 落进会话。
+fn pump_ime(app: &mut App, ime: &(Sender<Ask>, Receiver<Reply>)) {
+    while let Ok(reply) = ime.1.try_recv() {
+        app.ime_reply(reply);
+    }
+}
+
 /// 一帧：等输入、收意图与状态、把确认的请求交给执行线程、重排版面、
 /// 写出脏行，最后记下帧时。
 fn frame(
@@ -265,16 +319,16 @@ fn frame(
     keys: &mut Keys,
     api: &mut Option<Api>,
     display: &mut Display,
-    signals: &Signals,
-    exec: &(Sender<ExecAsk>, Receiver<ExecReply>),
+    wires: &Wires,
 ) -> Result<(), Refusal> {
     let started = Instant::now();
     keys.wait(FRAME_MS)?;
     let events = keys.drain(MAX_BATCH)?;
     app.step(&events);
     intake(app, api)?;
-    signals.take(app);
-    pump_exec(app, exec);
+    wires.signals.take(app);
+    pump_ime(app, &wires.ime);
+    pump_exec(app, &wires.exec);
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);
     app.draw();

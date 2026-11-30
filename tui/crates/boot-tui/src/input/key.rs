@@ -34,6 +34,7 @@ pub const KEY_DELETE: u16 = 111;
 pub const KEY_HOME: u16 = 102;
 /// F1；打开或关闭命令面板。
 pub const KEY_F1: u16 = 59;
+/// F2；打开或关闭输入法组合行。
 pub const KEY_F2: u16 = 60;
 pub const KEY_F3: u16 = 61;
 pub const KEY_F4: u16 = 62;
@@ -49,11 +50,13 @@ pub const KEY_F12: u16 = 88;
 pub const KEY_SPACE: u16 = 57;
 /// Enter；执行命令面板里选中的命令。
 pub const KEY_ENTER: u16 = 28;
+/// Backspace；直通行里删一个字符。
 pub const KEY_BACKSPACE: u16 = 14;
 pub const KEY_MINUS: u16 = 12;
 pub const KEY_EQUAL: u16 = 13;
 pub const KEY_LEFTBRACE: u16 = 26;
 pub const KEY_RIGHTBRACE: u16 = 27;
+/// 反斜杠；与 Ctrl 组合时是显式 ASCII 直通的开关。
 pub const KEY_BACKSLASH: u16 = 43;
 pub const KEY_SEMICOLON: u16 = 39;
 /// C；与 Ctrl 组合时是终端惯例的中断键。
@@ -120,6 +123,24 @@ const CTRL: Mods = Mods {
     alt: false,
 };
 
+/// 终端控制字节表；其余字节按可打印字符解析。
+///
+/// 0x1c–0x1f 是 Ctrl-\、Ctrl-]、Ctrl-6、Ctrl--，不在 Ctrl-A..Ctrl-Z
+/// 的连号区间里，只能逐个登记。表驱动让单字节定键保持一条主路径。
+const CTRL_BYTES: [(u8, u16, Mods); 11] = [
+    (0x00, KEY_SPACE, CTRL),
+    (0x08, KEY_BACKSPACE, NONE),
+    (0x7f, KEY_BACKSPACE, NONE),
+    (0x09, KEY_TAB, NONE),
+    (0x0a, KEY_ENTER, NONE),
+    (0x0d, KEY_ENTER, NONE),
+    (0x1b, KEY_ESC, NONE),
+    (0x1c, KEY_BACKSLASH, CTRL),
+    (0x1d, KEY_RIGHTBRACE, CTRL),
+    (0x1e, 7, CTRL),
+    (0x1f, KEY_MINUS, CTRL),
+];
+
 /// 单字节定键：控制键按终端惯例，可打印字符按 US 布局。
 ///
 /// `/dev/tty` 的 raw 模式只给字节；ESC 序列先交给 [`super::escape`]，
@@ -127,15 +148,65 @@ const CTRL: Mods = Mods {
 /// ASCII 直通成为文本（SSoT §10.2）。US 布局是当前版本的键位口径，非 US
 /// 布局要等键位资产引入后再重映射。
 pub fn key_byte(byte: u8) -> Option<KeyEvent> {
-    match byte {
-        0x00 => Some(key_of(KEY_SPACE, CTRL)),
-        0x08 | 0x7f => Some(key_of(KEY_BACKSPACE, NONE)),
-        0x09 => Some(key_of(KEY_TAB, NONE)),
-        0x0a | 0x0d => Some(key_of(KEY_ENTER, NONE)),
-        0x1b => Some(key_of(KEY_ESC, NONE)),
-        0x01..=0x1a => Some(key_of(LETTER[usize::from(byte) - 1], CTRL)),
-        _ => printed(byte),
+    control(byte).or_else(|| printed(byte))
+}
+
+/// 控制字节定键：先查表，再落到 Ctrl-A..Ctrl-Z 的连号区间。
+fn control(byte: u8) -> Option<KeyEvent> {
+    if let Some((_, code, mods)) = CTRL_BYTES.iter().find(|row| row.0 == byte) {
+        return Some(key_of(*code, *mods));
     }
+    alpha(byte)
+}
+
+/// Ctrl-A..Ctrl-Z 的连号区间。
+fn alpha(byte: u8) -> Option<KeyEvent> {
+    if !(0x01..=0x1a).contains(&byte) {
+        return None;
+    }
+    Some(key_of(LETTER[usize::from(byte) - 1], CTRL))
+}
+
+/// 反向定键：一次按键在 US 布局下对应哪个可打印字节。
+///
+/// 组合区把按键送进输入法，必须给出「用户按的是哪个字母」；正向表已经
+/// 是唯一 SSoT，这里由同一组表反查，不另维护一份键位映射。松键、Ctrl
+/// 与 Alt 组合、非可打印键一律返回 `None`——它们不是文本产物。
+pub fn key_byte_of(key: &KeyEvent) -> Option<u8> {
+    if key.action == KeyAction::Release || key.mods.ctrl || key.mods.alt {
+        return None;
+    }
+    if key.code == KEY_SPACE {
+        return Some(b' ');
+    }
+    letter_of(key)
+        .or_else(|| digit_of(key))
+        .or_else(|| punct_of(key))
+}
+
+fn letter_of(key: &KeyEvent) -> Option<u8> {
+    let at = LETTER.iter().position(|code| *code == key.code)?;
+    let letter = b'a' + u8::try_from(at).ok()?;
+    Some(if key.mods.shift {
+        letter.to_ascii_uppercase()
+    } else {
+        letter
+    })
+}
+
+fn digit_of(key: &KeyEvent) -> Option<u8> {
+    if key.mods.shift {
+        return None;
+    }
+    let at = DIGIT.iter().position(|code| *code == key.code)?;
+    Some(b'0' + u8::try_from(at).ok()?)
+}
+
+fn punct_of(key: &KeyEvent) -> Option<u8> {
+    PUNCT
+        .iter()
+        .find(|row| row.1 == key.code && row.2 == key.mods.shift)
+        .map(|row| row.0)
 }
 
 fn printed(byte: u8) -> Option<KeyEvent> {
@@ -217,6 +288,10 @@ mod tests {
         assert_eq!(ev(0x00).code, KEY_SPACE);
         assert!(ev(0x00).mods.ctrl);
         assert_eq!(ev(0x1b).code, KEY_ESC);
+        assert_eq!(ev(0x1c).code, KEY_BACKSLASH);
+        assert!(ev(0x1c).mods.ctrl);
+        assert_eq!(ev(0x1f).code, KEY_MINUS);
+        assert!(ev(0x1f).mods.ctrl);
     }
 
     #[test]
@@ -224,5 +299,62 @@ mod tests {
         for byte in [0x80, 0xc3, 0xe4, 0xff] {
             assert!(key_byte(byte).is_none(), "{byte:#04x}");
         }
+    }
+
+    #[test]
+    fn every_printable_byte_roundtrips() {
+        for byte in 0x20..=0x7e {
+            let key = ev(byte);
+            assert_eq!(key_byte_of(&key), Some(byte), "{byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn shifted_pairs_roundtrip() {
+        assert_eq!(key_byte_of(&ev(b'A')), Some(b'A'));
+        assert_eq!(key_byte_of(&ev(b'z')), Some(b'z'));
+        assert_eq!(key_byte_of(&ev(b'!')), Some(b'!'));
+        assert_eq!(key_byte_of(&ev(b'1')), Some(b'1'));
+        assert_eq!(key_byte_of(&ev(b'_')), Some(b'_'));
+        assert_eq!(key_byte_of(&ev(b'-')), Some(b'-'));
+    }
+
+    #[test]
+    fn chords_and_navigation_are_not_text() {
+        assert_eq!(key_byte_of(&ev(0x01)), None);
+        assert_eq!(key_byte_of(&ev(0x1b)), None);
+        assert_eq!(key_byte_of(&ev(0x09)), None);
+        assert_eq!(
+            key_byte_of(&KeyEvent {
+                code: 103,
+                mods: NONE,
+                action: KeyAction::Press,
+            }),
+            None
+        );
+        assert_eq!(
+            key_byte_of(&KeyEvent {
+                code: KEY_BACKSLASH,
+                mods: CTRL,
+                action: KeyAction::Press,
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn alt_bytes_are_not_text() {
+        assert_eq!(
+            key_byte_of(&KeyEvent {
+                code: 30,
+                mods: Mods {
+                    shift: false,
+                    ctrl: false,
+                    alt: true,
+                },
+                action: KeyAction::Press,
+            }),
+            None
+        );
     }
 }

@@ -13,15 +13,16 @@
 
 //! 版面、事件处理与单帧绘制。
 
-use std::time::Instant;
-
 use std::collections::VecDeque;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use airy_tui_exec::proto::Answered;
 use intent::route::{decide, Reason, Verdict};
 use intent::{AudioRef, Intent, PayloadKind, Trust};
 use serde_json::Value;
 
+use crate::compose::{Ask, Composition, Mode};
 use crate::dialog::{Dialog, Reply};
 use crate::exec_link::ExecReply;
 use crate::input::{RawBody, RawEvent};
@@ -93,6 +94,8 @@ pub struct App {
     slow: bool,
     asr: Option<String>,
     ime: Option<&'static str>,
+    edit: Composition,
+    ime_ask: Option<Sender<Ask>>,
     exec: Option<&'static str>,
     confirm: Option<Confirm>,
     asks: VecDeque<(String, String)>,
@@ -119,6 +122,8 @@ impl App {
             slow: false,
             asr: None,
             ime: None,
+            edit: Composition::new(),
+            ime_ask: None,
             exec: None,
             confirm: None,
             asks: VecDeque::new(),
@@ -186,20 +191,152 @@ impl App {
         }
     }
 
-    /// 面板打开时按键先归面板；否则直接执行动作。
+    /// 模态层优先，其次输入行，最后才是会话动作。
     fn on_key(&mut self, key: &crate::input::KeyEvent) {
-        let Some(action) = keymap::lookup(key) else {
+        if key.action == crate::input::KeyAction::Release {
             return;
-        };
+        }
+        if self.take_modal(key) || self.take_edit(key) {
+            return;
+        }
+        match keymap::lookup(key) {
+            Some(Action::Compose) => self.open_edit(Mode::Ime),
+            Some(Action::Ascii) => self.open_edit(Mode::Ascii),
+            Some(action) => self.perform(action),
+            None => {}
+        }
+    }
+
+    /// 确认框与命令面板是真模态；返回是否已消化这次按键。
+    fn take_modal(&mut self, key: &crate::input::KeyEvent) -> bool {
         if self.confirm.is_some() {
-            self.on_confirm(action);
-            return;
+            if let Some(action) = keymap::lookup(key) {
+                self.on_confirm(action);
+            }
+            return true;
         }
         if self.palette.is_open() {
-            self.on_menu(action);
+            if let Some(action) = keymap::lookup(key) {
+                self.on_menu(action);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 输入行打开时按键归组合区；Ctrl-C 仍归退出。
+    fn take_edit(&mut self, key: &crate::input::KeyEvent) -> bool {
+        if !self.edit.is_open() {
+            return false;
+        }
+        if !self.on_edit_key(key) {
+            self.perform(Action::Quit);
+        }
+        true
+    }
+
+    /// 接上输入法工作线程；没有工作线程时输入行只能走 ASCII 直通。
+    pub fn attach_ime(&mut self, ask: Sender<Ask>) {
+        self.ime_ask = Some(ask);
+    }
+
+    /// 收下工作线程的一条结果：状态词照常上脸，提交文本才进会话。
+    pub fn ime_reply(&mut self, reply: crate::compose::Reply) {
+        self.set_ime(reply.status);
+        if let Some(outcome) = reply.outcome.as_ref() {
+            if let Some(text) = self.edit.apply(outcome) {
+                self.land_text(Some(&text));
+            }
+        }
+        self.grid.touch_all();
+    }
+
+    /// 打开、切换或关闭输入行；离开输入法形态时清掉对端的组合。
+    fn open_edit(&mut self, mode: Mode) {
+        let before = self.edit.toggle(mode);
+        if before == Mode::Ime && self.edit.mode() != Mode::Ime {
+            self.ask(Ask::Reset);
+        }
+        self.grid.touch_all();
+    }
+
+    /// 发一条请求给工作线程；没有工作线程时如实丢弃（状态栏已标 ime）。
+    fn ask(&mut self, ask: Ask) {
+        if let Some(tx) = &self.ime_ask {
+            let _ = tx.send(ask);
+        }
+    }
+
+    /// 输入行内的按键：Ctrl-C 让位给退出，其余全部归组合区。
+    ///
+    /// 返回 `false` 只表示 Ctrl-C——退出键在任何层都必须有效。
+    fn on_edit_key(&mut self, key: &crate::input::KeyEvent) -> bool {
+        if key.mods.ctrl {
+            return match key.code {
+                crate::input::KEY_C => false,
+                crate::input::KEY_BACKSLASH => {
+                    self.open_edit(Mode::Ascii);
+                    true
+                }
+                _ => true,
+            };
+        }
+        match key.code {
+            crate::input::KEY_ESC => self.cancel_edit(),
+            crate::input::KEY_F2 => self.open_edit(Mode::Ime),
+            crate::input::KEY_ENTER => self.submit_edit(),
+            crate::input::KEY_BACKSPACE => self.erase_edit(),
+            _ => self.feed_edit(key),
+        }
+        true
+    }
+
+    /// Esc：无论哪一侧都取消本次输入并关闭输入行。
+    fn cancel_edit(&mut self) {
+        if self.edit.mode() == Mode::Ime {
+            self.ask(Ask::Reset);
+        }
+        self.edit.close();
+        self.grid.touch_all();
+    }
+
+    /// 提交：输入法侧发 commit，直通侧把缓冲区交给会话。
+    fn submit_edit(&mut self) {
+        if self.edit.mode() == Mode::Ime {
+            self.ask(Ask::Commit);
             return;
         }
-        self.perform(action);
+        if let Some(text) = self.edit.submit() {
+            self.land_text(Some(&text));
+            self.grid.touch_all();
+        }
+    }
+
+    /// 退格：直通侧删一个字符；输入法侧清空本轮组合（协议无逐键删）。
+    fn erase_edit(&mut self) {
+        if self.edit.mode() == Mode::Ascii {
+            if self.edit.backspace() {
+                self.grid.touch_all();
+            }
+            return;
+        }
+        self.edit.clear();
+        self.ask(Ask::Reset);
+        self.grid.touch_all();
+    }
+
+    /// 一个可打印键：直通侧进本地缓冲，输入法侧交给工作线程。
+    fn feed_edit(&mut self, key: &crate::input::KeyEvent) {
+        let Some(byte) = crate::input::key_byte_of(key) else {
+            return;
+        };
+        if self.edit.mode() == Mode::Ascii {
+            if self.edit.feed(byte) {
+                self.grid.touch_all();
+            }
+            return;
+        }
+        self.ask(Ask::Key(byte));
     }
 
     /// 确认框内的按键：Enter 确认、Esc 取消，其余一律不归会话。
@@ -466,6 +603,7 @@ impl App {
             Action::Bottom => self.scroll.tail(),
             Action::Menu => self.palette.toggle(),
             Action::Up | Action::Down | Action::Enter => return,
+            Action::Compose | Action::Ascii => return,
         }
         self.grid.touch_all();
     }
@@ -506,6 +644,9 @@ impl App {
         if self.confirm.is_some() {
             self.paint_confirm(area.body);
         }
+        if self.edit.is_open() && area.body.h > 1 {
+            self.paint_edit(area.body);
+        }
         if area.foot.is_empty() {
             return;
         }
@@ -544,6 +685,48 @@ impl App {
         }
         foot.push_str(&base);
         foot
+    }
+
+    /// 输入行压在会话流最后一行；整行着色，明确「按键归这里」。
+    fn paint_edit(&mut self, body: Rect) {
+        let row = body.y + body.h - 1;
+        self.grid.fill_row(row, self.theme.foot);
+        let text = self.edit_text();
+        self.grid.put(
+            body.x + 1,
+            row,
+            clip_cols(&text, body.w.saturating_sub(2)),
+            self.theme.foot,
+        );
+    }
+
+    /// 输入行文字：输入法侧给全拼与候选，直通侧给缓冲区。
+    fn edit_text(&self) -> String {
+        match self.edit.mode() {
+            Mode::Closed => String::new(),
+            Mode::Ascii => format!("直通：{}▏（Enter 提交 · Esc 取消）", self.edit.typed()),
+            Mode::Ime => self.ime_text(),
+        }
+    }
+
+    /// 输入法组合行：全拼、候选与降级词；无候选时如实写「无候选」。
+    fn ime_text(&self) -> String {
+        let keys = self.edit.preedit();
+        if keys.is_empty() {
+            let mut line = "输入：键入拼音 · Enter 提交 · Esc 取消".to_owned();
+            if let Some(word) = self.ime {
+                line.push_str(&format!(" · ime={word}"));
+            }
+            return line;
+        }
+        if self.edit.candidates().is_empty() {
+            return format!("输入：{keys}（无候选）");
+        }
+        let mut line = format!("输入：{keys} ▏");
+        for (at, text) in self.edit.candidates().iter().take(8).enumerate() {
+            line.push_str(&format!(" {}{text}", at + 1));
+        }
+        line
     }
 
     /// 在正文区域居中画出命令面板；放不下时宁可不画，也不压掉正文。
@@ -707,13 +890,14 @@ fn menu_row(command: Command, inner: u16) -> String {
 mod tests {
     use super::*;
     use crate::input::{
-        KeyAction, KeyEvent, Mods, MonoTime, SourceKind, TraceId, Trust, KEY_C, KEY_DOWN, KEY_END,
-        KEY_ENTER, KEY_ESC, KEY_F1, KEY_F5, KEY_PAGEUP, KEY_Q,
+        KeyAction, KeyEvent, Mods, MonoTime, SourceKind, TraceId, Trust, KEY_BACKSLASH, KEY_C,
+        KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F2, KEY_F5, KEY_PAGEUP, KEY_Q,
     };
     use crate::screen::{MIN_COLS, MIN_ROWS};
     use crate::session_store::{Record, State};
     use crate::status::Item;
     use crate::trace_view::View;
+    use boot_ime::reply::Outcome;
 
     fn event(key: KeyEvent) -> RawEvent {
         RawEvent {
@@ -1159,5 +1343,94 @@ mod tests {
         app.set_exec(None);
         app.draw();
         assert!(!text(&app).contains("exec="));
+    }
+
+    /// 把输入行接到测试通道；返回工作线程侧收到的请求。
+    fn line(app: &mut App) -> std::sync::mpsc::Receiver<Ask> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.attach_ime(tx);
+        rx
+    }
+
+    /// 一条组合应答。
+    fn answer(status: Option<&'static str>, outcome: Outcome) -> crate::compose::Reply {
+        crate::compose::Reply {
+            status,
+            outcome: Some(outcome),
+        }
+    }
+
+    #[test]
+    fn typing_into_the_line_waits_for_the_ime_commit() {
+        let mut app = wide();
+        let asks = line(&mut app);
+        app.step(&[key(KEY_F2, false)]);
+        app.step(&[key(35, false)]);
+        assert_eq!(asks.try_recv(), Ok(Ask::Key(b'h')));
+        app.ime_reply(answer(
+            None,
+            Outcome::Composing {
+                keys: "h".to_owned(),
+                candidates: Vec::new(),
+                picked: 0,
+            },
+        ));
+        app.draw();
+        assert!(text(&app).contains("输入：h（无候选）"));
+        app.ime_reply(answer(None, Outcome::Commit("好".to_owned())));
+        app.draw();
+        assert!(text(&app).contains("好"));
+    }
+
+    #[test]
+    fn a_missing_ime_keeps_letters_off_the_screen() {
+        let mut app = wide();
+        let _asks = line(&mut app);
+        app.step(&[key(KEY_F2, false)]);
+        app.ime_reply(crate::compose::Reply {
+            status: Some("down"),
+            outcome: None,
+        });
+        app.step(&[key(KEY_Q, false)]);
+        assert!(!app.done());
+        assert!(app.edit.preedit().is_empty());
+        app.draw();
+        assert!(text(&app).contains("ime=down"));
+    }
+
+    #[test]
+    fn ctrl_c_still_quits_from_the_line() {
+        let mut app = wide();
+        let _asks = line(&mut app);
+        app.step(&[key(KEY_F2, false)]);
+        app.step(&[key(KEY_C, true)]);
+        assert!(app.done());
+    }
+
+    #[test]
+    fn ascii_passthrough_only_lands_on_enter() {
+        let mut app = wide();
+        let _asks = line(&mut app);
+        app.step(&[key(KEY_BACKSLASH, true)]);
+        for byte in b"ok" {
+            app.step(&[event(crate::input::key_byte(*byte).expect("可打印键"))]);
+        }
+        assert_eq!(app.edit.typed(), "ok");
+        app.draw();
+        assert!(text(&app).contains("直通：ok▏"));
+        app.step(&[key(KEY_ENTER, false)]);
+        assert_eq!(app.edit.typed(), "");
+        app.draw();
+        assert!(text(&app).contains("直通：▏"));
+    }
+
+    #[test]
+    fn escape_cancels_the_line_and_resets_the_ime() {
+        let mut app = wide();
+        let asks = line(&mut app);
+        app.step(&[key(KEY_F2, false)]);
+        app.step(&[key(KEY_ESC, false)]);
+        assert!(!app.edit.is_open());
+        assert_eq!(asks.try_recv(), Ok(Ask::Reset));
     }
 }

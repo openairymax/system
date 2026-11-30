@@ -36,8 +36,8 @@ pub use event::{
 pub use ime::{Ime, State as ImeState, CONNECT_MS as IME_CONNECT_MS, READ_MS as IME_READ_MS};
 pub use intent::{FailKind, Refusal};
 pub use key::{
-    key_byte, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F5, KEY_HOME, KEY_PAGEDOWN,
-    KEY_PAGEUP, KEY_Q, KEY_UP,
+    key_byte, key_byte_of, KEY_BACKSLASH, KEY_BACKSPACE, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER,
+    KEY_ESC, KEY_F1, KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
 };
 pub use source::{trust_ok, InputSource};
 pub use term::{Keys, Term};

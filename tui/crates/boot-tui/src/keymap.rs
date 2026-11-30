@@ -16,8 +16,8 @@
 //! 键序列到会话动作的映射。
 
 use crate::input::{
-    KeyAction, KeyEvent, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F5, KEY_HOME,
-    KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
+    KeyAction, KeyEvent, KEY_BACKSLASH, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1,
+    KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
 };
 
 /// 会话层能执行的动作。
@@ -45,6 +45,10 @@ pub enum Action {
     Enter,
     /// 取消当前层：面板打开时关面板，否则退出。
     Cancel,
+    /// 打开或关闭输入行（输入法组合区）。
+    Compose,
+    /// 打开或关闭显式 ASCII 直通行。
+    Ascii,
 }
 
 /// 把一次按键翻译成动作；未绑定或松键返回 `None`。
@@ -53,6 +57,7 @@ pub fn lookup(key: &KeyEvent) -> Option<Action> {
         return None;
     }
     quit_chord(key)
+        .or_else(|| input_chord(key))
         .or_else(|| paging(key.code))
         .or_else(|| menu_key(key.code))
 }
@@ -62,6 +67,18 @@ fn quit_chord(key: &KeyEvent) -> Option<Action> {
     match (key.code, key.mods.ctrl, key.mods.alt) {
         (KEY_Q, false, false) => Some(Action::Quit),
         (KEY_C, true, _) => Some(Action::Quit),
+        _ => None,
+    }
+}
+
+/// 输入区的两个显式入口：F2 进输入法组合，Ctrl-\ 进 ASCII 直通。
+///
+/// 直通必须是显式切换——隐式把按键当字母，就等于绕过输入法，
+/// 关闭输入法后键入中文键码仍会产字母（AC-B1 判负）。
+fn input_chord(key: &KeyEvent) -> Option<Action> {
+    match (key.code, key.mods.ctrl, key.mods.alt) {
+        (KEY_F2, false, false) => Some(Action::Compose),
+        (KEY_BACKSLASH, true, _) => Some(Action::Ascii),
         _ => None,
     }
 }
@@ -96,8 +113,8 @@ fn menu_key(code: u16) -> Option<Action> {
 mod tests {
     use super::{lookup, Action};
     use crate::input::{
-        KeyAction, KeyEvent, Mods, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F5,
-        KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
+        KeyAction, KeyEvent, Mods, KEY_BACKSLASH, KEY_C, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC,
+        KEY_F1, KEY_F2, KEY_F5, KEY_HOME, KEY_PAGEDOWN, KEY_PAGEUP, KEY_Q, KEY_UP,
     };
 
     fn press(code: u16, mods: Mods) -> Option<Action> {
@@ -131,6 +148,22 @@ mod tests {
         assert_eq!(press(KEY_UP, Mods::default()), Some(Action::Up));
         assert_eq!(press(KEY_DOWN, Mods::default()), Some(Action::Down));
         assert_eq!(press(KEY_ENTER, Mods::default()), Some(Action::Enter));
+    }
+
+    #[test]
+    fn the_input_chords_are_explicit() {
+        assert_eq!(press(KEY_F2, Mods::default()), Some(Action::Compose));
+        assert_eq!(
+            press(
+                KEY_BACKSLASH,
+                Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                }
+            ),
+            Some(Action::Ascii)
+        );
+        assert_eq!(press(KEY_BACKSLASH, Mods::default()), None);
     }
 
     #[test]
