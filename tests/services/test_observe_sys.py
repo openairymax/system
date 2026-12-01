@@ -55,8 +55,7 @@ RPM = "airymaxos-system\nukui-session-manager\n"
 
 DRIFT = "airymaxos-system\nukui-session-manager\nextra-pkg\n"
 
-# 285H 实测的机器指纹（83JK / LNVNB161216 / QLCN24WW），预算文件里的平台
-# 条目按它记账。
+# 平台预算使用的 DMI 样本指纹；预算文件里的平台条目按它记账。
 FP = "3ba63f38b87a"
 
 
