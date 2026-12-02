@@ -10,6 +10,12 @@
 // raw 属性在 Drop 里恢复：会话异常退出也不能把控制台留在无回显状态。
 // 属性逐项设置而不是整段 `cfmakeraw`，输出侧的后处理必须留着（§14.3）。
 // 被信号打断的等待按「本轮无输入」处理，窗口变化由此在下一帧重算。
+//
+// 读面本身带 O_NONBLOCK：`VMIN=0` 只是请求，终端属性可能被系统侧重置
+// （停启重叠时 TTYReset 会回填 `min=1`），一旦回填，读就会阻塞在
+// `n_tty_read` 里，SIGTERM 要等这次读返回才投递，停止超时后只能被 SIGKILL。
+// 非阻塞标志挂在文件描述上，不受 termios 重置影响，轮询—读取的契约因此
+// 不依赖任何外部属性。
 // SSoT: 30-interfaces/11-input-ingress.md §10.2、0.0.5 方案 §14.3。
 // ===========================================================================
 
@@ -22,6 +28,7 @@ use std::path::Path;
 
 use intent::Refusal;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::io::Errno;
 use rustix::termios::{
     tcgetattr, tcsetattr, ControlModes, InputModes, LocalModes, OptionalActions, OutputModes,
@@ -65,17 +72,26 @@ impl Term {
         Ok(ready > 0 && fds[0].revents().contains(PollFlags::IN))
     }
 
-    /// 读取当前可用字节；`VMIN=0` 使无数据时立即返回 0，不阻塞。
+    /// 读取当前可用字节；读面非阻塞，无数据时返回 0，不阻塞。
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Refusal> {
         match self.tty.read(buf) {
             Ok(got) => Ok(got),
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => Ok(0),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(0)
+            }
             Err(_) => Err(lost()),
         }
     }
 
     fn at(path: &Path) -> Result<Self, Refusal> {
         let tty = File::open(path).map_err(|_| lost())?;
+        let flags = fcntl_getfl(&tty).map_err(|_| lost())?;
+        fcntl_setfl(&tty, flags | OFlags::NONBLOCK).map_err(|_| lost())?;
         let saved = tcgetattr(&tty).map_err(|_| lost())?;
         tcsetattr(&tty, OptionalActions::Now, &raw_of(&saved)).map_err(|_| lost())?;
         Ok(Self { tty, saved })

@@ -303,13 +303,15 @@ fn active(unit: &str) -> bool {
 }
 
 /// 提交若干单元的启动作业；`--no-block` 之后由等待判据决定成败。
+///
+/// 只看命令能否执行，不看退出码：作业排队期间 `systemctl` 的返回值只反映
+/// 这一次请求是否被接受，单元是否真的起来由 `wait_gui`/`wait_on` 的窗口
+/// 判定。若在这里按退出码判负，回滚会先改写 `desired`，随后单元的
+/// `ExecCondition` 读到的是旧目标而跳过启动，正向切换被自己拦下。
 fn start_units(units: &[&str]) -> Result<(), &'static str> {
     let mut argv = vec!["--no-block", "start"];
     argv.extend_from_slice(units);
-    match run(SYSTEMCTL, &argv) {
-        Ok(out) if out.status.success() => Ok(()),
-        _ => Err("start-failed"),
-    }
+    run(SYSTEMCTL, &argv).map(|_| ()).map_err(|_| "start-failed")
 }
 
 /// 把某个终端切到前台。
