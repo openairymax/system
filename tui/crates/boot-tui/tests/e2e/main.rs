@@ -368,6 +368,27 @@ fn 注销回落记录原因() {
 }
 
 #[test]
+fn 注销请求由事务消费() {
+    let root = Root::new("logout-req");
+    root.seed_page("mode", "gui");
+    root.seed_page("desired", "gui");
+    root.write("run/airymaxos/session/switch-reason", "logout\n");
+    root.write("run/airymaxos/session/logout-request", "");
+    let out = root.mode(&["--switch", "tui"]);
+    expect_code(&out, 0, "注销请求");
+    expect_page(&root, "mode", "tui");
+    assert!(
+        !root.at("run/airymaxos/session/logout-request").exists(),
+        "事务必须消费请求文件，否则 path 单元不会再触发"
+    );
+    assert!(
+        stderr(&out).contains("reason=logout"),
+        "期望 journal 记 reason=logout，实际 stderr={}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn 系统忙时拒绝切换() {
     let root = Root::new("busy");
     root.seed_page("mode", "gui");

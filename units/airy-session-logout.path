@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# ===========================================================================
+# airy-session-logout.path — 注销回落请求的触发面
+#
+# lightdm 的会话清理钩子在桌面会话的受限域里运行，该域没有启动系统单元的
+# 权限；钩子因此只原子地写一个请求文件，由 PID 1 在这里把「请求出现」翻译
+# 成一次 `airy-session-switch@tui.service` 的启动。权限判定留在各自的域内，
+# 钩子不需要也不应获得更宽的权限。
+#
+# 请求文件由切换事务在处理前删除（见 airy-session-mode）：只有文件重新出现，
+# 本单元才会再次触发。这个「写—消费—再写」的循环是注销可以反复生效的前提；
+# 请求留在原地时，path 单元不会重复触发，症状是「第一次注销有效、之后没反应」。
+#
+# /run 是内存盘，开机后没有历史请求，本单元从「无文件」开始布防。
+#
+# SSoT: 0.0.5 方案 §14.15、§17.19.30。
+# ===========================================================================
+[Unit]
+Description=AirymaxOS logout-to-TUI request
+
+[Path]
+PathExists=/run/airymaxos/session/logout-request
+Unit=airy-session-switch@tui.service
+
+[Install]
+WantedBy=multi-user.target

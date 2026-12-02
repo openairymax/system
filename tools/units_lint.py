@@ -824,6 +824,16 @@ AGENT_SLICE = "airymax-agent.slice"
 
 SESSION_CHOICE = "airy-session-choice.service"
 
+# 注销请求的触发面：会话清理钩子运行在桌面会话的受限域，只写请求文件，
+# 启动动作由 PID 1 完成，两个域各守自己的权限边界（§17.19.30）。
+SESSION_LOGOUT = "airy-session-logout.path"
+
+SESSION_LOGOUT_PAIRS: dict[tuple[str, str], str] = {
+    ("Path", "PathExists"): "/run/airymaxos/session/logout-request",
+    ("Path", "Unit"): "airy-session-switch@tui.service",
+    ("Install", "WantedBy"): "multi-user.target",
+}
+
 BOOT_TUI = "boot-tui.service"
 
 BOOT_IME = "boot-ime.service"
@@ -1183,6 +1193,7 @@ UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     POWER,
     RT_BANDWIDTH,
     SESSION_CHOICE,
+    SESSION_LOGOUT,
     UPDATE_CHECK,
 } | frozenset(TIMERS)
 
@@ -1195,7 +1206,7 @@ TMPFILES: dict[str, tuple[str, ...]] = {
     "airymax-session.conf": ("d /run/airymaxos/tui 0755 amuser amuser -",),
 }
 
-_SECTIONS = frozenset({"Unit", "Service", "Slice", "Timer", "Install"})
+_SECTIONS = frozenset({"Unit", "Service", "Slice", "Timer", "Path", "Install"})
 _META = frozenset({
     ("Unit", "Description"),
     ("Unit", "Documentation"),
@@ -1694,6 +1705,7 @@ PAIR_SPECS: dict[str, dict[tuple[str, str], str | None]] = {
     LLM: LLM_PAIRS,
     AGENT_SLICE: AGENT_SLICE_PAIRS,
     SESSION_CHOICE: SESSION_CHOICE_PAIRS,
+    SESSION_LOGOUT: SESSION_LOGOUT_PAIRS,
     BOOT_TUI: BOOT_TUI_PAIRS,
     BOOT_IME: BOOT_IME_PAIRS,
     ASR_GATEWAY: ASR_PAIRS,

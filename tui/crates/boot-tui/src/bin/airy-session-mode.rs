@@ -22,6 +22,10 @@
 // 拒绝（rc=3），用户侧在判定「已在目标上」之前先看锁——切换在途时
 // `mode` 还是旧值，按旧值回答「无需切换」会把用户挡在门外。
 //
+// 注销回落不跨域启动单元：会话清理钩子只写 `logout-request`，
+// `airy-session-logout.path` 据此拉起 `@tui`；本程序在处理前删掉请求，
+// 文件再次出现才能再次触发（§17.19.30）。
+//
 // SSoT: 0.0.5 方案 §14.15 不变量 1–8。
 // ===========================================================================
 
@@ -49,6 +53,8 @@ const JOURNAL: &str = "/usr/bin/journalctl";
 const CHVT: &str = "/usr/bin/chvt";
 /// 就绪探针打印的标记（0.0.4 既有）。
 const MARK: &str = "AIRYMAX-DESKTOP-READY";
+/// 注销请求文件名；`airy-session-logout.path` 只认这一页。
+const REQ: &str = "logout-request";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,6 +123,11 @@ fn worker(word: &str) -> ExitCode {
         None => return usage(),
     };
     let dir = root::path(DIR);
+    // 注销请求由 path 单元触发本事务，进门即消费，文件再出现才能再触发；
+    // 取锁失败同样要删，残留会让之后每一次注销都静默不生效。
+    if want == Choice::Tui {
+        let _ = fs::remove_file(dir.join(REQ));
+    }
     match begin(&dir) {
         Ok(Some(guard)) => perform(&dir, want, guard),
         Ok(None) => {
