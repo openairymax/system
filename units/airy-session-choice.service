@@ -43,6 +43,10 @@ TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
 TimeoutStartSec=150
+# 只有当前没有会话在跑时才允许开口。开机路径上 boot-tui 与 lightdm 都还没
+# 起；升级路径的 %posttrans 会在运行中的机器上重放 boot-set，判据把这次
+# 重放挡下，避免选择器与 boot-tui 同占 tty1。
+ExecCondition=/usr/lib/airymaxos/desktop/airy-session-cond.sh idle airy-session-choice.service
 ExecStart=/usr/bin/airy-session-pick --timeout 120 --default gui --repeat-timeout 5
 
 [Install]
