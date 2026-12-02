@@ -15,6 +15,9 @@
 // 失败只落 journal，不在状态目录留第三页：任何第三个文件都会变成第二处
 // 真相（§A.2.2），而 S-6 的判据本身也只认 journal 的 `switch=failed:`。
 //
+// `.switching` 是事务凭据，不是第三页：它只在切换进行中存在，里面写持锁
+// 进程的 PID，事务结束即删除；状态页的写法与含义都不因它改变。
+//
 // SSoT: 0.0.5 方案 §14.15 不变量 1–8。
 // ===========================================================================
 
@@ -23,7 +26,7 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::pick::Choice;
 
@@ -40,10 +43,75 @@ pub const TUI_WAIT: u64 = 15;
 /// 只是声明、未接线，实际等 5 秒——比 X 常见的启动路径还短。
 pub const FG_WAIT: u64 = 30;
 
+/// 切换事务的锁文件；存在且持锁进程存活即表示有切换在途。
+pub const LOCK: &str = ".switching";
+
+/// 持锁凭据：离开作用域即释放，异常返回也不会留下锁。
+pub struct Guard {
+    path: PathBuf,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// 状态目录里的实际态；缺文件或无法解析都返回 `None`。
 pub fn read_mode(dir: &Path) -> Option<Choice> {
     let text = fs::read_to_string(dir.join("mode")).ok()?;
     Choice::parse(text.trim())
+}
+
+/// 取切换锁；已有存活事务时返回 `None`。
+///
+/// 写入与判活各一步：`create_new` 保证只有一个进程能写锁，锁内记 PID，
+/// 判活看 `/proc/<pid>`。切换单元可能被作业超时杀掉，残留的锁文件不能把
+/// 后续切换永久挡在外面；读不出 PID 的锁按陈旧处理——半写窗口只存在于
+/// `create_new` 到一次写入之间，留锁比误判陈旧更危险，但这里选的是
+/// 「陈旧即可回收」，因为永久卡死无法自愈。
+pub fn begin(dir: &Path) -> io::Result<Option<Guard>> {
+    ensure_dir(dir)?;
+    let path = dir.join(LOCK);
+    let pid = std::process::id();
+    for _ in 0..2 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                writeln!(file, "{pid}")?;
+                return Ok(Some(Guard { path }));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if busy(dir) {
+                    return Ok(None);
+                }
+                fs::remove_file(&path).ok();
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
+/// 是否有存活事务持锁；锁文件不可读按持锁处理，宁可拒绝也不双写。
+pub fn busy(dir: &Path) -> bool {
+    match fs::read_to_string(dir.join(LOCK)) {
+        Ok(text) => match text.trim().parse::<u32>() {
+            Ok(pid) => Path::new("/proc").join(pid.to_string()).exists(),
+            Err(_) => false,
+        },
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// 状态目录：写者自建，权限固定 0755，用户侧只读。
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
 }
 
 /// 只写意图面：切换开始前落盘，让 `ExecCondition` 立即按新目标判定。
@@ -59,8 +127,7 @@ pub fn write_pages(dir: &Path, choice: Choice) -> io::Result<()> {
 
 /// 同目录临时文件加 rename：读方要么看到旧值，要么看到新值，不会读到半行。
 fn write_page(dir: &Path, name: &str, choice: Choice) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+    ensure_dir(dir)?;
     let temp = dir.join(format!(".{name}.new"));
     fs::write(&temp, format!("{}\n", choice.word()))?;
     fs::rename(&temp, dir.join(name))
@@ -105,8 +172,8 @@ pub fn fail_line(to: Choice, cause: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        fail_line, fallback, mode_line, read_mode, ready_state, wait_secs, write_pages, write_want,
-        GUI_WAIT, TUI_WAIT,
+        begin, busy, fail_line, fallback, mode_line, read_mode, ready_state, wait_secs,
+        write_pages, write_want, GUI_WAIT, LOCK, TUI_WAIT,
     };
     use crate::pick::{Choice, DIR};
     use std::os::unix::fs::PermissionsExt;
@@ -184,6 +251,29 @@ mod tests {
     fn rollback_target_defaults_to_gui() {
         assert_eq!(fallback(None), Choice::Gui);
         assert_eq!(fallback(Some(Choice::Tui)), Choice::Tui);
+    }
+
+    #[test]
+    fn one_switch_at_a_time() {
+        let dir = scratch("lock");
+        let first = begin(&dir).expect("取锁").expect("首次应当取到");
+        assert!(busy(&dir), "取锁后应为忙");
+        assert!(begin(&dir).expect("再取").is_none(), "第二个事务必须被拒绝");
+        drop(first);
+        assert!(!busy(&dir), "释放后不忙");
+        assert!(!dir.join(LOCK).exists(), "释放后不得留锁");
+        assert!(begin(&dir).expect("再取").is_some(), "释放后可再取");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stale_lock_is_reclaimed() {
+        let dir = scratch("stale");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        std::fs::write(dir.join(LOCK), "4294967295\n").expect("写陈旧锁");
+        assert!(!busy(&dir), "不存在的 PID 不算持锁");
+        assert!(begin(&dir).expect("取锁").is_some(), "陈旧锁应被回收");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

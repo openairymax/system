@@ -18,6 +18,10 @@
 // `AIRYMAX-DESKTOP-READY` 且 lightdm active；TUI 认 boot-tui active
 // （`Type=notify` 的 READY 在首帧后到达）且 tty1 前台进程组就是它。
 //
+// 同一时刻只允许一个切换事务：worker 先取 `.switching` 锁，已有存活事务即
+// 拒绝（rc=3），用户侧在判定「已在目标上」之前先看锁——切换在途时
+// `mode` 还是旧值，按旧值回答「无需切换」会把用户挡在门外。
+//
 // SSoT: 0.0.5 方案 §14.15 不变量 1–8。
 // ===========================================================================
 
@@ -32,8 +36,8 @@ use std::time::Duration;
 use boot_tui::pick::{Choice, DIR};
 use boot_tui::root;
 use boot_tui::switch::{
-    fail_line, fallback, mode_line, read_mode, ready_state, wait_secs, write_pages, write_want,
-    FG_WAIT,
+    begin, busy, fail_line, fallback, mode_line, read_mode, ready_state, wait_secs, write_pages,
+    write_want, FG_WAIT,
 };
 
 /// 单元控制入口。
@@ -79,7 +83,12 @@ fn user(word: &str) -> ExitCode {
         eprintln!("AIRYMAX-SESSION-MODE refused=not-ready state={state}");
         return ExitCode::from(4);
     }
-    if read_mode(&root::path(DIR)) == Some(want) {
+    let dir = root::path(DIR);
+    if busy(&dir) {
+        eprintln!("AIRYMAX-SESSION-MODE state=busy");
+        return ExitCode::from(3);
+    }
+    if read_mode(&dir) == Some(want) {
         println!("mode={} state=unchanged", want.word());
         return ExitCode::SUCCESS;
     }
@@ -100,13 +109,24 @@ fn user(word: &str) -> ExitCode {
     }
 }
 
-/// root 侧：执行切换，失败限时回滚。
+/// root 侧：取锁，执行切换，失败限时回滚。
 fn worker(word: &str) -> ExitCode {
     let want = match Choice::parse(word) {
         Some(want) => want,
         None => return usage(),
     };
     let dir = root::path(DIR);
+    let _guard = match begin(&dir) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            eprintln!("AIRYMAX-SESSION-MODE state=busy");
+            return ExitCode::from(3);
+        }
+        Err(err) => {
+            eprintln!("AIRYMAX-SESSION-MODE lock=error error={err}");
+            return ExitCode::from(1);
+        }
+    };
     let old = read_mode(&dir);
     let reason = take_reason(&dir);
     if let Err(err) = write_want(&dir, want) {
