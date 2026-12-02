@@ -246,16 +246,14 @@ fn enter_gui() -> Result<(), &'static str> {
 
 /// 记下切换前的失败单元；就绪探针据此剔除与桌面无关的遗留失败。
 fn mark_base(dir: &Path) {
-    let list = out(
-        SYSTEMCTL,
-        &[
-            "list-units",
-            "--failed",
-            "--no-legend",
-            "--plain",
-            "--no-pager",
-        ],
-    );
+    let args = [
+        "list-units",
+        "--failed",
+        "--no-legend",
+        "--plain",
+        "--no-pager",
+    ];
+    let list = out(SYSTEMCTL, &args);
     let names: Vec<&str> = list
         .lines()
         .filter_map(|line| line.split_whitespace().next())
