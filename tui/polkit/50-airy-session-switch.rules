@@ -2,13 +2,17 @@
 // ===========================================================================
 // 50-airy-session-switch.rules — 运行期会话切换的授权面
 //
-// 只放行一件事：本地主体启动（或停止）两个实例名的切换单元。其余一律不表态，
+// 只放行一件事：交付账户启动（或停止）两个实例名的切换单元。其余一律不表态，
 // 由系统默认策略拒绝。
 //
 // 不用 `allow_active`：boot-tui 由 systemd 以 User= 直接拉起，没有 PAM 会话，
 // 也就不在 logind 的会话表里；`allow_active` 对 TUI 恒不成立，切换会拿到
-// not authorized。判据因此改为「动作是 manage-units + 单元名匹配模板 +
-// 主体是本地主体」。
+// not authorized。
+//
+// 也不用 `subject.local`：主体不在会话表里时 polkit 报 local=false，规则
+// 不会命中。真机以同一动作、同一账户做过对照——按 `subject.user` 命中，
+// 按 `subject.local` 不命中。授权面因此按交付账户收紧，动作仍限定为启停
+// 两个模板单元。
 //
 // 不写 .policy：policy 只能整类授予 manage-units，无法限定到某一个模板单元。
 //
@@ -26,7 +30,7 @@ polkit.addRule(function (action, subject) {
     if (!/^airy-session-switch@(gui|tui)\.service$/.test(unit)) {
         return;
     }
-    if (!subject.local) {
+    if (subject.user !== "amuser") {
         return;
     }
     return polkit.Result.YES;
