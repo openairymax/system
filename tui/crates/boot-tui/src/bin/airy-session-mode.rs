@@ -29,6 +29,7 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::{Command, ExitCode, Output};
 use std::thread::sleep;
 use std::time::Duration;
@@ -37,7 +38,7 @@ use boot_tui::pick::{Choice, DIR};
 use boot_tui::root;
 use boot_tui::switch::{
     begin, busy, fail_line, fallback, mode_line, read_mode, ready_state, wait_secs, write_pages,
-    write_want, FG_WAIT,
+    write_want, Guard, FG_WAIT,
 };
 
 /// 单元控制入口。
@@ -109,27 +110,31 @@ fn user(word: &str) -> ExitCode {
     }
 }
 
-/// root 侧：取锁，执行切换，失败限时回滚。
+/// root 侧：取锁后执行切换，失败限时回滚。
 fn worker(word: &str) -> ExitCode {
     let want = match Choice::parse(word) {
         Some(want) => want,
         None => return usage(),
     };
     let dir = root::path(DIR);
-    let _guard = match begin(&dir) {
-        Ok(Some(guard)) => guard,
+    match begin(&dir) {
+        Ok(Some(guard)) => perform(&dir, want, guard),
         Ok(None) => {
             eprintln!("AIRYMAX-SESSION-MODE state=busy");
-            return ExitCode::from(3);
+            ExitCode::from(3)
         }
         Err(err) => {
             eprintln!("AIRYMAX-SESSION-MODE lock=error error={err}");
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
-    };
-    let old = read_mode(&dir);
-    let reason = take_reason(&dir);
-    if let Err(err) = write_want(&dir, want) {
+    }
+}
+
+/// 持锁执行一次切换；`Guard` 作为参数在场，函数返回即释放。
+fn perform(dir: &Path, want: Choice, _guard: Guard) -> ExitCode {
+    let old = read_mode(dir);
+    let reason = take_reason(dir);
+    if let Err(err) = write_want(dir, want) {
         eprintln!("AIRYMAX-SESSION-MODE write=desired error={err}");
         return ExitCode::from(1);
     }
@@ -139,11 +144,11 @@ fn worker(word: &str) -> ExitCode {
             Choice::Gui => start_gui(),
             Choice::Tui => start_tui(),
         };
-        return settle(&dir, old, want, &reason);
+        return settle(dir, old, want, &reason);
     }
     match apply(want) {
-        Ok(()) => settle(&dir, old, want, &reason),
-        Err(cause) => rollback(&dir, old, want, cause),
+        Ok(()) => settle(dir, old, want, &reason),
+        Err(cause) => rollback(dir, old, want, cause),
     }
 }
 
