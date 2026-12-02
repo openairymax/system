@@ -311,7 +311,9 @@ fn active(unit: &str) -> bool {
 fn start_units(units: &[&str]) -> Result<(), &'static str> {
     let mut argv = vec!["--no-block", "start"];
     argv.extend_from_slice(units);
-    run(SYSTEMCTL, &argv).map(|_| ()).map_err(|_| "start-failed")
+    run(SYSTEMCTL, &argv)
+        .map(|_| ())
+        .map_err(|_| "start-failed")
 }
 
 /// 把某个终端切到前台。
