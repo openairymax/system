@@ -9,6 +9,11 @@
 # ExecStopPost 只做「把终端还给登录提示」，不判断退出原因——会话结局由
 # boot-tui 自己写进 /run 的状态文件。
 #
+# 三个 stdio 缺一不可：只写 TTYPath 时 systemd 不打开终端，进程没有控制
+# 终端，/dev/tty 打不开，会话入口直接以 unavailable (tty) 退出。
+# StandardInput=tty 让 systemd 打开 tty1 并把它设为控制终端；
+# StandardOutput 跟随同一终端；诊断行留在 journal，免得盖住备用屏上的帧。
+#
 # ExecStartPost 用 root 身份写 mode：单元本身以 amuser 运行，而 /run 下的
 # 会话目录归 root 所有，amuser 只读。
 #
@@ -23,6 +28,9 @@ Conflicts=getty@tty1.service
 [Service]
 Type=notify
 User=amuser
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVTDisallocate=yes

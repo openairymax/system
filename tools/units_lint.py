@@ -931,11 +931,19 @@ SESSION_CHOICE_PAIRS: dict[tuple[str, str], str] = {
 # TUI 会话以 amuser 运行，/run 下的会话目录归 root：模式改写只能由
 # ExecStartPost 的 + 前缀提权重完成。退出后把 tty1 还给登录提示，故
 # ExecStopPost 固定回拉 getty；结论不在这里判断，由 TUI 自己写状态文件。
+#
+# 三个 stdio 与 TTYPath 同批出现：只写 TTYPath 时 systemd 不打开终端，
+# 进程没有控制终端，/dev/tty 打不开（实机运行期切换表现为
+# unavailable (tty)）。输入与输出都绑 tty1；诊断行留 journal，避免写到
+# 备用屏上。
 BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
     ("Unit", "After"): "airy-session-choice.service",
     ("Unit", "Conflicts"): "getty@tty1.service",
     ("Service", "Type"): "notify",
     ("Service", "User"): "amuser",
+    ("Service", "StandardInput"): "tty",
+    ("Service", "StandardOutput"): "tty",
+    ("Service", "StandardError"): "journal",
     ("Service", "TTYPath"): "/dev/tty1",
     ("Service", "TTYReset"): "yes",
     ("Service", "TTYVTDisallocate"): "yes",
