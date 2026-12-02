@@ -55,6 +55,8 @@ const CHVT: &str = "/usr/bin/chvt";
 const MARK: &str = "AIRYMAX-DESKTOP-READY";
 /// 注销请求文件名；`airy-session-logout.path` 只认这一页。
 const REQ: &str = "logout-request";
+/// 切换前的失败单元基线页；就绪探针据此只认本次切换新增的失败。
+const READY_BASE: &str = "ready-base";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -224,15 +226,46 @@ fn start_tui() -> Result<(), &'static str> {
 /// 合并进现有作业，本轮就等不到新标记；lightdm 连续失败还会触发启动限流，
 /// 之后的 start 不再发起任何作业。两者都表现为「切换按了没反应」，而前者
 /// 在两次快速切换或上一轮刚超时后必然出现。
+///
+/// 拉起探针前先落一页失败基线：探针复用开机记账，而运行期切换只对本次
+/// 新增的失败负责，遗留的无关失败单元（如冒烟上报）不应否决桌面就绪。
 fn enter_gui() -> Result<(), &'static str> {
     stop("boot-tui.service")?;
     let _ = run(SYSTEMCTL, &["stop", "airymax-desktop-ready.service"]);
     for unit in ["airymax-desktop-ready.service", "lightdm.service"] {
         let _ = run(SYSTEMCTL, &["reset-failed", unit]);
     }
+    let dir = root::path(DIR);
     let base = marks();
-    start_units(&["airymax-desktop-ready.service", "lightdm.service"])?;
-    wait_gui(wait_secs(Choice::Gui), base)
+    mark_base(&dir);
+    let result = start_units(&["airymax-desktop-ready.service", "lightdm.service"])
+        .and_then(|()| wait_gui(wait_secs(Choice::Gui), base));
+    clear_base(&dir);
+    result
+}
+
+/// 记下切换前的失败单元；就绪探针据此剔除与桌面无关的遗留失败。
+fn mark_base(dir: &Path) {
+    let list = out(
+        SYSTEMCTL,
+        &[
+            "list-units",
+            "--failed",
+            "--no-legend",
+            "--plain",
+            "--no-pager",
+        ],
+    );
+    let names: Vec<&str> = list
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let _ = fs::write(dir.join(READY_BASE), names.join("\n"));
+}
+
+/// 探针退出即撤掉基线页，普通启动回到全量记账。
+fn clear_base(dir: &Path) {
+    let _ = fs::remove_file(dir.join(READY_BASE));
 }
 
 /// 进入终端态：先停桌面，再拉起 TUI，等 READY 与前台进程组一致。
