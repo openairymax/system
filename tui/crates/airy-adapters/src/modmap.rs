@@ -87,7 +87,7 @@ pub const MODULES: [ModEntry; 19] = [
     cover(stringify!(L), "工具链与 CI/CD", "ci/ci.sh", "ci/ci.sh --list 列出门禁全集，ci/lint.sh --no-distro 退出 0", "任一判据返回 1 时打印分组名与首个失败断言，不吞错", "门禁目录只做分发，判据在 ci/gates 与 ci/checks"),
     defer(stringify!(A), "核心 syscall 与 Capability Folding", "0.0.24 起按内核窗口承接：折叠语义属内核侧，会话层不自行解释"),
     cover(stringify!(M), "发行版工程与磁盘管理", "system/tui/crates/airy-adapters/src/disk.rs", "airy-disk --json 的冻结字段集被完整解码为磁盘视图", "字段缺失或类型不符折成契约不符，状态行给出原因而非静默", "只消费 0.0.4 冻结输出，不新增字段"),
-    cover(stringify!(B), "安全子系统", "system/tui/crates/airy-tui-exec/src/approve.rs", "argv 序列化后命中 root 预置批准文件则执行，且不经 sh -c", "未命中或批准文件过期返回 EPERM，写入批准目录由内核拒绝", "交互式审批随会话上下文留待 0.0.6"),
+    cover(stringify!(B), "安全子系统", "system/tui/crates/airy-tui-exec/src/approve.rs", "argv 序列化后命中 root 预置批准文件则执行，且不经 sh -c", "未命中或批准文件过期返回 EACCES，写入批准目录由内核拒绝", "交互式审批随会话上下文留待 0.0.6"),
     defer(stringify!(F), "认知运行时", "0.0.24 起承接：本版只落 Intent 解析，不冒充认知运行时"),
     defer(stringify!(J), "质量保证与形式化验证", "0.0.6 起承接：本版复用既有门禁，形式化验证与浸泡仍在夜间轨"),
     defer(stringify!(E), "内存管理", "0.0.24 起按内核窗口承接：用户态不提供内存管理入口"),

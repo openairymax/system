@@ -48,7 +48,7 @@ name = "安全子系统"
 scope = "covered"
 entry = "system/tui/crates/airy-tui-exec/src/approve.rs"
 ok = "argv 序列化后命中 root 预置批准文件则执行，且不经 sh -c"
-fail = "未命中或批准文件过期返回 EPERM，写入批准目录由内核拒绝"
+fail = "未命中或批准文件过期返回 EACCES，写入批准目录由内核拒绝"
 note = "交互式审批随会话上下文留待 0.0.6"
 
 [[module]]
