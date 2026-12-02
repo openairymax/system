@@ -220,8 +220,16 @@ fn start_tui() -> Result<(), &'static str> {
 /// 进入图形态：先停 TUI，再拉起探针与座位。
 ///
 /// 次序不可省：tty1 仍被终端会话占着时，图形会话的探针拿不到前台。
+/// 起新一轮前必须先收尾上一轮：探针是一次性作业，在途时再次 start 会被
+/// 合并进现有作业，本轮就等不到新标记；lightdm 连续失败还会触发启动限流，
+/// 之后的 start 不再发起任何作业。两者都表现为「切换按了没反应」，而前者
+/// 在两次快速切换或上一轮刚超时后必然出现。
 fn enter_gui() -> Result<(), &'static str> {
     stop("boot-tui.service")?;
+    let _ = run(SYSTEMCTL, &["stop", "airymax-desktop-ready.service"]);
+    for unit in ["airymax-desktop-ready.service", "lightdm.service"] {
+        let _ = run(SYSTEMCTL, &["reset-failed", unit]);
+    }
     let base = marks();
     start_units(&["airymax-desktop-ready.service", "lightdm.service"])?;
     wait_gui(wait_secs(Choice::Gui), base)
