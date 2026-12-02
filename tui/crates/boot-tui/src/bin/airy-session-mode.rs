@@ -160,37 +160,50 @@ fn apply(want: Choice) -> Result<(), &'static str> {
     }
 }
 
-/// TUI→GUI：停 TUI，拉起探针与座位，等新标记出现，再校正前台。
+/// TUI→GUI：进入图形态，再校正前台。
 fn switch_gui() -> Result<(), &'static str> {
-    stop("boot-tui.service")?;
-    let base = marks();
-    start_units(&["airymax-desktop-ready.service", "lightdm.service"])?;
-    wait_gui(wait_secs(Choice::Gui), base)?;
+    enter_gui()?;
     fg_gui()
 }
 
-/// GUI→TUI：停桌面，拉起 TUI，等 READY 与前台进程组一致。
+/// GUI→TUI：进入终端态。
 fn switch_tui() -> Result<(), &'static str> {
+    enter_tui()
+}
+
+/// 起回 GUI：探针与座位一起拉起，窗口与正向一致。
+fn start_gui() -> Result<(), &'static str> {
+    enter_gui()
+}
+
+/// 起回 TUI：就绪后把它放回前台。
+fn start_tui() -> Result<(), &'static str> {
+    enter_tui()
+}
+
+/// 进入图形态：先停 TUI，再拉起探针与座位。
+///
+/// 次序不可省：tty1 仍被终端会话占着时，图形会话的探针拿不到前台。
+fn enter_gui() -> Result<(), &'static str> {
+    stop("boot-tui.service")?;
+    let base = marks();
+    start_units(&["airymax-desktop-ready.service", "lightdm.service"])?;
+    wait_gui(wait_secs(Choice::Gui), base)
+}
+
+/// 进入终端态：先停桌面，再拉起 TUI，等 READY 与前台进程组一致。
+///
+/// 次序是硬要求而非优化：tty1 归图形会话所有时，拉起任何 TTY 单元都会卡在
+/// systemd 执行器的 VT 等待里（执行器进程停在 `inotify_read` 监视 `/dev/vcs`），
+/// 单元永远到不了 active。回滚与幂等收敛此前都直接拉起目标单元，于是
+/// 「GUI 切换失败 → 回滚到 TUI」这一路必然留下永不就绪的 TUI。
+fn enter_tui() -> Result<(), &'static str> {
     stop("lightdm.service")?;
     start_units(&["boot-tui.service"])?;
     wait_on("boot-tui.service", wait_secs(Choice::Tui))?;
     if !tpgid_ok() {
         return Err("tty1-owner");
     }
-    chvt("1")
-}
-
-/// 起回 GUI：探针与座位一起拉起，窗口与正向一致。
-fn start_gui() -> Result<(), &'static str> {
-    let base = marks();
-    start_units(&["airymax-desktop-ready.service", "lightdm.service"])?;
-    wait_gui(wait_secs(Choice::Gui), base)
-}
-
-/// 起回 TUI：就绪后把它放回前台。
-fn start_tui() -> Result<(), &'static str> {
-    start_units(&["boot-tui.service"])?;
-    wait_on("boot-tui.service", wait_secs(Choice::Tui))?;
     chvt("1")
 }
 
