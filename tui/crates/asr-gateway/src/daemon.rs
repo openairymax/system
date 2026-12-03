@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_session_answers_start_with_fail() {
+    fn unavailable_gate_fails_open() {
         let dir = scratch("protocol");
         let socket = dir.join("asr.sock");
         let daemon = Daemon::bind(&socket, &dir, PCM, &dir.join("pcm"), SECONDS).expect("可绑定");
@@ -376,8 +376,6 @@ mod tests {
         let mut client = UnixStream::connect(&socket).expect("可连接");
         let mut reader = BufReader::new(client.try_clone().expect("可克隆"));
         send(&mut client, &Frame::new("s1", 1, Request::Open));
-        assert_eq!(read(&mut reader).reply(), &Reply::Ready);
-        send(&mut client, &Frame::new("s1", 2, Request::Start));
         match read(&mut reader).reply() {
             Reply::Fail(failure) => {
                 assert_eq!(failure.status(), Availability::Unavailable);
@@ -385,7 +383,7 @@ mod tests {
             }
             other => panic!("期望显式失败，实际 {other:?}"),
         }
-        send(&mut client, &Frame::new("s1", 3, Request::Close));
+        send(&mut client, &Frame::new("s1", 2, Request::Close));
         assert_eq!(read(&mut reader).reply(), &Reply::Closed);
         fs::remove_dir_all(&dir).expect("清理");
     }
@@ -405,8 +403,6 @@ mod tests {
         let mut client = UnixStream::connect(&socket).expect("可连接");
         let mut reader = BufReader::new(client.try_clone().expect("可克隆"));
         send(&mut client, &Frame::new("s1", 1, Request::Open));
-        assert_eq!(read(&mut reader).reply(), &Reply::Ready);
-        send(&mut client, &Frame::new("s1", 2, Request::Start));
         match read(&mut reader).reply() {
             Reply::Fail(failure) => {
                 assert_eq!(failure.status(), Availability::Unavailable);

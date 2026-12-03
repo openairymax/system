@@ -6,8 +6,8 @@
 // 四条性质在真实套接字上证明，进程内单测覆盖不了：
 //   1. 活实例占用：第二个网关在同一路径上 bind 必须失败，而不是静默接管；
 //   2. 残留死文件：进程停止后留下的套接字文件必须被回收，重启后能再绑定；
-//   3. 设备租约被占：网关照常监听，start 回显式 busy，而不是连接被拒；
-//   4. 模型缺失：网关照常监听，start 回显式 unavailable，close 正常收尾。
+//   3. 设备租约被占：网关照常监听，open 与 start 回显式 busy，而不是连接被拒；
+//   4. 模型缺失：网关照常监听，open 与 start 回显式 unavailable，close 正常收尾。
 //
 // 另有一条协议负例：首帧不是 open 的连接被直接关掉，且不影响后续连接。
 //
@@ -138,6 +138,27 @@ fn ready_session(client: &mut Client, session: &str) {
     assert_eq!(client.answer().reply(), &Reply::Ready);
 }
 
+/// 门禁不可用时的开场：open 即回显式失败，start 重复同一原因。
+fn blocked_session(client: &mut Client, session: &str, want: Availability) -> String {
+    client.send(&frame(session, 1, Request::Open));
+    let (status, detail) = failure_of(client);
+    assert_eq!(status, want);
+    client.send(&frame(session, 2, Request::Start));
+    let (again, repeat) = failure_of(client);
+    assert_eq!(again, want);
+    assert_eq!(repeat, detail, "同一会话的原因不得漂移");
+    detail
+}
+
+/// 取一条显式失败应答的状态与说明。
+fn failure_of(client: &mut Client) -> (Availability, String) {
+    let answer = client.answer();
+    let Reply::Fail(failure) = answer.reply() else {
+        panic!("期望显式失败，实际得到 {answer:?}");
+    };
+    (failure.status(), failure.detail().to_owned())
+}
+
 /// 收尾：监听套接字由守护线程持有，测试进程退出即释放。
 fn cleanup(socket: &Path) {
     let _ = fs::remove_file(socket);
@@ -195,7 +216,7 @@ fn dead_socket_is_reclaimed_on_restart() {
 }
 
 #[test]
-fn busy_gate_answers_start_with_explicit_fail() {
+fn busy_gate_is_explicit_at_open() {
     let dir = scratch("busy");
     let socket = socket_in(&dir, "busy");
     let device = lease_in(&dir);
@@ -209,17 +230,8 @@ fn busy_gate_answers_start_with_explicit_fail() {
     );
 
     let mut client = Client::open(&socket);
-    ready_session(&mut client, "s-b");
-    client.send(&frame("s-b", 2, Request::Start));
-    let answer = client.answer();
-    let Reply::Fail(failure) = answer.reply() else {
-        panic!("期望显式失败，实际得到 ready");
-    };
-    assert_eq!(
-        failure.status(),
-        Availability::Busy,
-        "租约被占必须回显式 busy"
-    );
+    let detail = blocked_session(&mut client, "s-b", Availability::Busy);
+    assert!(detail.contains("设备忙"), "{detail}");
 
     client.send(&frame("s-b", 3, Request::Close));
     assert_eq!(client.answer().reply(), &Reply::Closed);
@@ -229,20 +241,15 @@ fn busy_gate_answers_start_with_explicit_fail() {
 }
 
 #[test]
-fn unavailable_gate_answers_start_with_explicit_fail() {
+fn unavailable_gate_is_explicit_at_open() {
     let dir = scratch("nomodel");
     let socket = socket_in(&dir, "nomodel");
     let gate = serve(&socket, &dir, &dir.join("pcm"));
     assert_eq!(gate, Availability::Unavailable, "无模型为 unavailable");
 
     let mut client = Client::open(&socket);
-    ready_session(&mut client, "s-c");
-    client.send(&frame("s-c", 2, Request::Start));
-    let answer = client.answer();
-    let Reply::Fail(failure) = answer.reply() else {
-        panic!("期望显式失败，实际得到 ready");
-    };
-    assert_eq!(failure.status(), Availability::Unavailable);
+    let detail = blocked_session(&mut client, "s-c", Availability::Unavailable);
+    assert_eq!(detail, "清单或模型不可读");
 
     client.send(&frame("s-c", 3, Request::Close));
     assert_eq!(client.answer().reply(), &Reply::Closed);
@@ -266,10 +273,10 @@ fn non_open_first_frame_ends_the_connection() {
 
     let mut later = Client::open(&socket);
     later.send(&frame("s-e", 1, Request::Open));
-    assert_eq!(
-        later.answer().reply(),
-        &Reply::Ready,
-        "后续连接必须照常建会话"
+    let answer = later.answer();
+    assert!(
+        matches!(answer.reply(), Reply::Fail(fail) if fail.status() == Availability::Unavailable),
+        "后续连接必须照常建会话并回显式失败"
     );
     cleanup(&socket);
 }

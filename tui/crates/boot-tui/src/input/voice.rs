@@ -303,7 +303,7 @@ mod tests {
     use super::*;
     use asr_gateway::{read_frame, write_answer, AsrError, AudioRef, Session, Step};
     use std::io::BufReader;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
     use std::time::Instant;
@@ -346,31 +346,47 @@ mod tests {
     }
 
     /// 一个按契约应答的假网关；采集直接以固定结果交回，不碰设备。
+    ///
+    /// 门禁不可用时客户端每次探测都会重连（失败会把半开连接丢掉），因此
+    /// 假网关必须按序接纳多条连接，一条收尾后再接一条，只服务首条会让
+    /// 第二次请求落在无人应答的积压连接上，把降级误判成超时。
     fn serve(listener: UnixListener, refusal: Option<AsrError>) {
         thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            let Ok(mut writer) = stream.try_clone() else {
-                return;
-            };
-            let mut reader = BufReader::new(stream);
-            let mut session = Session::open("s-1", refusal).expect("会话");
-            while let Ok(frame) = read_frame(&mut reader) {
-                let reply = match session.apply(&frame) {
-                    Ok(Step::Capture) => session.submit(frame.seq(), Ok(heard())).expect("交回"),
-                    Ok(Step::Reply(reply)) => reply,
-                    Err(_) => return,
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    return;
                 };
-                let answer = Answer::new(frame.session(), frame.seq(), reply);
-                if write_answer(&mut writer, &answer).is_err() {
-                    return;
-                }
-                if frame.request() == Request::Close {
-                    return;
-                }
+                serve_one(stream, refusal);
             }
         });
+    }
+
+    /// 服务一条连接直到对端断开；协议出错即结束这条连接。
+    fn serve_one(stream: UnixStream, refusal: Option<AsrError>) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        let Ok(mut session) = Session::open("s-1", refusal) else {
+            return;
+        };
+        while let Ok(frame) = read_frame(&mut reader) {
+            let reply = match session.apply(&frame) {
+                Ok(Step::Capture) => match session.submit(frame.seq(), Ok(heard())) {
+                    Ok(reply) => reply,
+                    Err(_) => return,
+                },
+                Ok(Step::Reply(reply)) => reply,
+                Err(_) => return,
+            };
+            let answer = Answer::new(frame.session(), frame.seq(), reply);
+            if write_answer(&mut writer, &answer).is_err() {
+                return;
+            }
+            if frame.request() == Request::Close {
+                return;
+            }
+        }
     }
 
     #[test]
@@ -397,9 +413,9 @@ mod tests {
         let listener = UnixListener::bind(&path).expect("可监听");
         serve(listener, Some(AsrError::NoModel));
         let mut voice = VoiceSource::new(&path, "s-1");
-        assert_eq!(voice.probe(), State::Ready, "socket 活着时通道本身可建立");
-        assert_eq!(voice.start(), Err(State::Unavailable));
+        assert_eq!(voice.probe(), State::Unavailable, "门禁不可用时探测即回报");
         assert_eq!(voice.status(), Some("unavailable"));
+        assert_eq!(voice.start(), Err(State::Unavailable));
         assert_eq!(
             voice.start(),
             Err(State::Unavailable),
@@ -410,6 +426,19 @@ mod tests {
             Err(State::Unavailable),
             "失败不得返回空文本冒充识别结果"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 设备被占用走 `busy`，不被压成 `unavailable`。
+    #[test]
+    fn a_held_device_is_reported_at_probe() {
+        let path = sock("busy");
+        let listener = UnixListener::bind(&path).expect("可监听");
+        serve(listener, Some(AsrError::Busy));
+        let mut voice = VoiceSource::new(&path, "s-1");
+        assert_eq!(voice.probe(), State::Busy);
+        assert_eq!(voice.status(), Some("busy"));
+        assert_eq!(voice.start(), Err(State::Busy));
         let _ = std::fs::remove_file(&path);
     }
 

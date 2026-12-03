@@ -400,7 +400,7 @@ impl Session {
     pub fn apply(&mut self, frame: &Frame) -> Result<Step, IpcError> {
         self.guard(frame)?;
         let step = match frame.request {
-            Request::Open => Step::Reply(Reply::Ready),
+            Request::Open => Step::Reply(self.opening()),
             Request::Start => Step::Reply(self.start()),
             Request::Stop => self.stop(frame.seq)?,
             Request::Cancel => Step::Reply(self.cancel()),
@@ -442,10 +442,21 @@ impl Session {
         }
     }
 
+    /// 会话建立应答：门禁可用才算就绪，否则直接回报启动时的原因。
+    ///
+    /// 这样客户端一次探测就能在状态栏看到降级，不必先触发一次采集；同
+    /// 一原因在每次 `open` 与 `start` 上重复给出，不随连接变化。
+    fn opening(&self) -> Reply {
+        match self.refusal {
+            Some(error) => Reply::Fail(Failure::of(error)),
+            None => Reply::Ready,
+        }
+    }
+
     /// 开始采集；通道不可用与设备占用都回显式失败。
     fn start(&mut self) -> Reply {
-        if let Some(error) = self.refusal {
-            return Reply::Fail(Failure::of(error));
+        if self.refusal.is_some() {
+            return self.opening();
         }
         if self.phase == Phase::Recording {
             return Reply::Fail(Failure::of(AsrError::Busy));
@@ -730,6 +741,23 @@ mod tests {
         };
         assert_eq!(fail.status(), Availability::Unavailable);
         assert_eq!(fail.detail(), "模型不可用");
+        assert_eq!(session.phase(), Phase::Idle);
+    }
+
+    /// 探测即见降级：门禁不可用时 `open` 与 `start` 回同一原因。
+    #[test]
+    fn unavailable_gate_fails_open() {
+        let mut session = Session::open("s-1", Some(AsrError::Device)).expect("可建立");
+        for (seq, request) in [(1, Request::Open), (2, Request::Start)] {
+            let step = session
+                .apply(&Frame::new("s-1", seq, request))
+                .expect("可处理");
+            let Step::Reply(Reply::Fail(fail)) = step else {
+                panic!("应回显式失败: {step:?}");
+            };
+            assert_eq!(fail.status(), Availability::Unavailable);
+            assert_eq!(fail.detail(), "录音设备不可用");
+        }
         assert_eq!(session.phase(), Phase::Idle);
     }
 

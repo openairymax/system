@@ -21,7 +21,7 @@
 
 | `msg` | 语义 | 允许阶段 |
 |---|---|---|
-| `open` | 建立/确认会话 | 任意未关闭阶段；重复发送为空操作 |
+| `open` | 建立/确认会话；门禁不可用时回 `fail`（原因同 `start`） | 任意未关闭阶段；重复发送为空操作 |
 | `start` | 开始一次采集 | `Idle`；`Recording` 时回 `busy` |
 | `stop` | 结束采集并请求识别 | 仅 `Recording`；否则 `Phase` |
 | `cancel` | 放弃当前采集 | 任意未关闭阶段；非采集期为空操作 |
@@ -36,7 +36,7 @@
 
 | `msg` | 附加字段 | 语义 |
 |---|---|---|
-| `ready` | 无 | 会话就绪或采集已开始 |
+| `ready` | 无 | 门禁可用（会话就绪）或采集已开始 |
 | `result` | `text`、`confidence`、`audio{path,digest,duration_ms}` | 识别结果；进入可编辑缓冲区，不执行 |
 | `fail` | `status`、`detail` | 显式失败；`status` 即状态栏取值 |
 | `closed` | 无 | 会话已关闭 |
@@ -57,7 +57,9 @@
 
 ```
 Open ──start(可用)──▶ Recording ──stop──▶ 待识别
-  ▲                        │                  │
+  │                        │                  │
+  ├─open/start(不可用)─▶ fail(status)         │
+  │                        │                  │
   └────cancel(Idle)◀───────┘     submit(Ok) ──┴──▶ Idle → ready / result
                                           Err ──▶ Idle → fail(status)
 Close ──▶ Closed（终态）
@@ -72,12 +74,14 @@ Close ──▶ Closed（终态）
 | 情形 | 应答 | 状态栏 |
 |---|---|---|
 | 模型缺失或校验失败 | `fail{status:"unavailable"}` | `asr=unavailable` |
+| 录音设备打不开或加不了锁 | `fail{status:"unavailable"}` | `asr=unavailable` |
 | 录音设备被占用 | `fail{status:"busy"}` | `asr=busy` |
 | 识别结果为空 | `fail{status:"empty"}` | `asr=empty` |
 
-三种取值均由 `AsrError::availability` 与 `Availability` 给出，调用方不得
-自造字符串。除这三种以外的故障（帧损坏、序号回退、会话不符）属于协议错误，
-不冒充降级状态。
+`open` 与 `start` 回同一原因，客户端启动探测即可看到降级，不必先触发一次
+采集。三种取值均由 `AsrError::availability` 与 `Availability` 给出，调用方
+不得自造字符串。除这三种以外的故障（帧损坏、序号回退、会话不符）属于协议
+错误，不冒充降级状态。
 
 ## 7. 模型校验
 
