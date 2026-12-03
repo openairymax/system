@@ -148,7 +148,11 @@ fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
         .name("voice".to_owned())
         .spawn(move || {
             let mut voice = VoiceSource::new(ASR_SOCKET, session);
-            let _ = out.send(VoiceReply::new(voice.probe().word(), None));
+            let _ = out.send(VoiceReply::new(
+                VoiceAsk::Probe,
+                voice.probe().word(),
+                None,
+            ));
             for ask in rx {
                 if out.send(voice_step(&mut voice, ask)).is_err() {
                     break;
@@ -156,7 +160,7 @@ fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
             }
         });
     if spawned.is_err() {
-        let _ = fallback.send(VoiceReply::new(Some("unavailable"), None));
+        let _ = fallback.send(VoiceReply::new(VoiceAsk::Probe, Some("unavailable"), None));
     }
     (tx, replies)
 }
@@ -164,18 +168,19 @@ fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
 /// 一条采集请求的应答；`stop` 带回识别结果，其余只带降级词。
 fn voice_step(voice: &mut VoiceSource, ask: VoiceAsk) -> VoiceReply {
     let state = match ask {
+        VoiceAsk::Probe => return VoiceReply::new(ask, voice.probe().word(), None),
         VoiceAsk::Start => voice.start().err(),
         VoiceAsk::Cancel => voice.cancel().err(),
         VoiceAsk::Stop => {
             return match voice.stop() {
-                Ok(item) => VoiceReply::new(voice.status(), Some(item)),
-                Err(state) => VoiceReply::new(state.word(), None),
+                Ok(item) => VoiceReply::new(ask, voice.status(), Some(item)),
+                Err(state) => VoiceReply::new(ask, state.word(), None),
             };
         }
     };
     match state {
-        Some(state) => VoiceReply::new(state.word(), None),
-        None => VoiceReply::new(voice.status(), None),
+        Some(state) => VoiceReply::new(ask, state.word(), None),
+        None => VoiceReply::new(ask, voice.status(), None),
     }
 }
 

@@ -89,9 +89,11 @@ pub struct VoiceSource {
     core: Client<State>,
 }
 
-/// 采集线程收到的请求。
+/// 采集线程收到的请求；`Probe` 不是通道请求，只用来标注启动探测的应答。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ask {
+    /// 启动时的一次通道探测。
+    Probe,
     /// 开始一次采集。
     Start,
     /// 结束采集并取回识别结果。
@@ -106,6 +108,8 @@ pub enum Ask {
 /// 后才成为话语。`status` 与 `transcript` 同时为空表示通道就绪且无结果。
 #[derive(Clone, Debug)]
 pub struct Reply {
+    /// 这条应答回答的是哪一次请求；探测应答不得改动采集状态。
+    pub ask: Ask,
     /// 状态栏降级词；就绪为 `None`。
     pub status: Option<&'static str>,
     /// 本次采集的识别结果。
@@ -114,8 +118,12 @@ pub struct Reply {
 
 impl Reply {
     /// 一条应答。
-    pub fn new(status: Option<&'static str>, transcript: Option<Transcript>) -> Self {
-        Self { status, transcript }
+    pub fn new(ask: Ask, status: Option<&'static str>, transcript: Option<Transcript>) -> Self {
+        Self {
+            ask,
+            status,
+            transcript,
+        }
     }
 
     /// 识别结果转成草稿行要的三元组：文本、置信度与意图侧音频引用。

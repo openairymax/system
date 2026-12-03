@@ -109,6 +109,16 @@ pub struct App {
     asks: VecDeque<(String, String)>,
 }
 
+/// 语音降级词对应的可执行说明；词由输入层裁定，界面只补一句人能照着做的解释。
+fn refusal(word: &str) -> &'static str {
+    match word {
+        "busy" => "语音设备忙：录音设备已被另一实例占用",
+        "empty" => "语音未采到有效声音",
+        "slow" => "语音通道无应答",
+        _ => "语音通道不可用：未装载语音资产或无录音权限",
+    }
+}
+
 impl App {
     /// 按终端尺寸建版面，使用内置主题。
     pub fn new(cols: u16, rows: u16) -> Self {
@@ -277,8 +287,22 @@ impl App {
     /// `stop` 的应答最多要等满采集窗口，因此只在帧循环里非阻塞取，不在
     /// 这里发起任何请求。
     pub fn voice_reply(&mut self, reply: VoiceReply) {
-        self.rec = false;
         self.set_asr(reply.status.map(str::to_owned));
+        match reply.ask {
+            VoiceAsk::Probe => {}
+            VoiceAsk::Start => {
+                self.rec = reply.status.is_none();
+                if let Some(word) = reply.status {
+                    self.record(Role::System, refusal(word));
+                }
+            }
+            VoiceAsk::Stop | VoiceAsk::Cancel => {
+                self.rec = false;
+                if let Some(word) = reply.status {
+                    self.record(Role::System, refusal(word));
+                }
+            }
+        }
         if let Some((text, confidence, audio)) = reply.heard() {
             self.on_heard(&text, confidence, &audio);
         }
@@ -316,7 +340,7 @@ impl App {
         } else {
             self.rec = true;
             self.send_voice(VoiceAsk::Start);
-            self.record(Role::System, "语音采集开始，再按 F3 结束");
+            self.record(Role::System, "语音采集已请求，再按 F3 结束");
         }
         self.grid.touch_all();
     }
@@ -1693,9 +1717,25 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         app.attach_voice(tx);
         app.step(&[key(crate::input::KEY_F3, false)]);
-        app.voice_reply(VoiceReply::new(Some("busy"), None));
+        app.voice_reply(VoiceReply::new(VoiceAsk::Stop, Some("busy"), None));
         assert!(!app.rec);
         app.draw();
         assert!(text(&app).contains("asr=busy"));
+    }
+
+    #[test]
+    fn only_a_requested_failure_is_explained() {
+        let mut app = wide();
+        app.voice_reply(VoiceReply::new(VoiceAsk::Probe, Some("unavailable"), None));
+        app.draw();
+        assert!(text(&app).contains("asr=unavailable"));
+        assert!(!text(&app).contains("语音通道不可用"));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.attach_voice(tx);
+        app.step(&[key(crate::input::KEY_F3, false)]);
+        app.voice_reply(VoiceReply::new(VoiceAsk::Start, Some("unavailable"), None));
+        app.draw();
+        assert!(text(&app).contains("语音通道不可用"));
+        assert!(!app.rec);
     }
 }
