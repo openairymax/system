@@ -958,6 +958,12 @@ BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
     ("Unit", "Conflicts"): "getty@tty1.service",
     ("Service", "Type"): "notify",
     ("Service", "User"): "amuser",
+    # 输入入口 /run/airy/input.sock 由本单元在共用运行目录里绑定：目录必须
+    # 对属组可写，且 Preserve 让会话退出时不删掉另外三条套接字。
+    ("Service", "Group"): "amuser",
+    ("Service", "RuntimeDirectory"): "airy",
+    ("Service", "RuntimeDirectoryMode"): "0770",
+    ("Service", "RuntimeDirectoryPreserve"): "yes",
     ("Service", "StandardInput"): "tty",
     ("Service", "StandardOutput"): "tty",
     ("Service", "StandardError"): "journal",
@@ -993,9 +999,12 @@ BOOT_DAEMON_BASE: dict[tuple[str, str], str] = {
     ("Unit", "Wants"): "local-fs.target",
     ("Service", "Type"): "simple",
     ("Service", "User"): "amuser",
+    # 与 boot-tui 共用 /run/airy：创建者与客户端以不同用户运行，目录须对
+    # 属组可写；套接字本身由 run-sock 绑定后收到 0660，UMask 不再决定它。
+    ("Service", "Group"): "amuser",
     ("Service", "UMask"): "0077",
     ("Service", "RuntimeDirectory"): "airy",
-    ("Service", "RuntimeDirectoryMode"): "0755",
+    ("Service", "RuntimeDirectoryMode"): "0770",
     ("Service", "RuntimeDirectoryPreserve"): "yes",
     ("Service", "Restart"): "on-failure",
     ("Service", "RestartSec"): "200ms",
