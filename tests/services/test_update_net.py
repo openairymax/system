@@ -116,6 +116,17 @@ class AddressTest(unittest.TestCase):
             with self.assertRaises(net.Fetch):
                 net.fetch_manifest()
 
+    def test_redirect_to_asset_cdn(self) -> None:
+        """发行资产从 github.com 转到自有 CDN，最终地址必须仍可取。"""
+        body = json.dumps(sample()).encode()
+        resp = Response(
+            body,
+            url="https://release-assets.githubusercontent.com/channel.json")
+        with mock.patch.object(net.urllib.request, "urlopen",
+                               return_value=resp):
+            manifest = net.fetch_manifest()
+        self.assertEqual(manifest.version, "0.0.4")
+
 
 class FailureTest(unittest.TestCase):
     def test_network_error(self) -> None:

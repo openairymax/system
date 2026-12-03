@@ -35,7 +35,7 @@ __all__ = [
     "ISO_FIELDS",
     "ISO_OPTIONAL",
     "KERNEL_FIELDS",
-    "NOTES_HOSTS",
+    "RELEASE_HOSTS",
     "SCHEMA_VERSION",
     "STATE_DIR",
     "STATE_FILE",
@@ -79,7 +79,14 @@ def feed_url(machine=None):
 
 FEED_URL = feed_url()
 
-NOTES_HOSTS = frozenset({"github.com"})
+# 发行资产下载会从 github.com 302 到 GitHub 自有 CDN，取件复核最终地址、
+# 校验清单里的资产地址时都必须把这些落地域名一并视为可信；否则日常检查
+# 在联网机器上也会被判越界。只列 GitHub 的资产 CDN，不放宽到任意地址。
+RELEASE_HOSTS = frozenset({
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+})
 
 STATE_DIR = "/var/lib/airy-update"
 

@@ -29,7 +29,7 @@ from .model import (
     ISO_FIELDS,
     ISO_OPTIONAL,
     KERNEL_FIELDS,
-    NOTES_HOSTS,
+    RELEASE_HOSTS,
     SCHEMA_VERSION,
     STATE_DIR,
     STATE_FILE,

@@ -30,7 +30,7 @@ from .model import (
     ISO_FIELDS,
     ISO_OPTIONAL,
     KERNEL_FIELDS,
-    NOTES_HOSTS,
+    RELEASE_HOSTS,
     SCHEMA_VERSION,
     Asset,
     Kernel,
@@ -143,7 +143,7 @@ def _kernel(obj: dict[str, object]) -> Kernel:
 
 def load_manifest(
     raw: bytes | str,
-    hosts: frozenset[str] = NOTES_HOSTS,
+    hosts: frozenset[str] = RELEASE_HOSTS,
 ) -> Manifest:
     """校验并解析通道清单。
 

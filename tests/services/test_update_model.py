@@ -55,7 +55,7 @@ class FeedTest(unittest.TestCase):
         self.assertTrue(model.feed_url().startswith(model.FEED_BASE + "/"))
 
     def test_feed_host_trusted(self) -> None:
-        self.assertIn(urlsplit(model.feed_url()).netloc, model.NOTES_HOSTS)
+        self.assertIn(urlsplit(model.feed_url()).netloc, model.RELEASE_HOSTS)
 
     def test_channel_whitelist(self) -> None:
         self.assertEqual(model.CHANNELS, {"stable"})
