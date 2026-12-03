@@ -196,5 +196,5 @@ fn take(link: &mut Link, trace: &str) -> Result<Answered, State> {
     if answer.trace != trace {
         return Err(State::Slow);
     }
-    Ok(Answered::from(answer))
+    Ok(answer)
 }

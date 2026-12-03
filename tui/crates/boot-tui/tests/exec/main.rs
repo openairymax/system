@@ -174,15 +174,15 @@ fn an_answer_with_a_foreign_trace_is_slow() {
     // 用应答帧自己的序列化侧伪造一条全零追踪号的应答。
     let forged = Answer {
         trace: "0".repeat(32),
-        status: "ok",
+        status: "ok".to_owned(),
         errno: 0,
         code: Some(0),
-        advice: "",
+        advice: String::new(),
         reason: None,
         approval: None,
-        stdout: "",
+        stdout: String::new(),
         stdout_cut: false,
-        stderr: "",
+        stderr: String::new(),
         stderr_cut: false,
     };
     let line = serde_json::to_string(&forged).expect("伪造应答可编码");

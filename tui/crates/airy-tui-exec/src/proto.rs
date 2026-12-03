@@ -56,31 +56,35 @@ pub struct Ask {
 ///
 /// 守护侧序列化、客户端侧反序列化同一份定义；省略字段读回来补默认值，
 /// 所以不在 `deny_unknown_fields` 之列——客户端必须容忍守护侧未来新增列。
-#[derive(Serialize, Deserialize)]
-pub struct Answer<'a> {
+///
+/// 字段全部持有所有权：输出里带转义字符（引号、换行）时，`serde_json`
+/// 无法把解码结果借位到输入缓冲区，借用型字段会让真实应答解析失败。
+/// 守护侧构造时由归一结果复制一份，客户端读回来即得到可跨帧留存的副本。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
     /// 追踪号。
     pub trace: String,
     /// 契约 §7 的状态串。
-    pub status: &'a str,
+    pub status: String,
     /// 与状态串配对的返回码。
     pub errno: i32,
     /// 子进程退出码；没跑起来时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     /// 可执行建议。
-    pub advice: &'a str,
+    pub advice: String,
     /// 审批拒绝原因；其余情形省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<&'a str>,
+    pub reason: Option<String>,
     /// 命中的批准文件名；未命中时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<&'a str>,
+    pub approval: Option<String>,
     /// 标准输出。
-    pub stdout: &'a str,
+    pub stdout: String,
     /// 标准输出是否被截断。
     pub stdout_cut: bool,
     /// 标准错误。
-    pub stderr: &'a str,
+    pub stderr: String,
     /// 标准错误是否被截断。
     pub stderr_cut: bool,
 }
@@ -94,58 +98,16 @@ pub struct Exchange {
     pub audit: String,
 }
 
-/// 应答的客户端侧副本：全部持有所有权，供 boot-tui 等客户端跨帧留存。
+/// 应答的客户端侧名字；与 [`Answer`] 同一张字段表，不再另抄一份。
 ///
 /// 判定成功只与状态串比较，不反向查 [`intent::FailKind`] 表：守护的兜底
 /// 应答取不在表内的静态串，反向查表会替不认识的失败伪造一个码位。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Answered {
-    /// 追踪号。
-    pub trace: String,
-    /// 契约 §7 的状态串。
-    pub status: String,
-    /// 与状态串配对的返回码。
-    pub errno: i32,
-    /// 子进程退出码；没跑起来时为 `None`。
-    pub code: Option<i32>,
-    /// 可执行建议。
-    pub advice: String,
-    /// 审批拒绝原因；其余情形为 `None`。
-    pub reason: Option<String>,
-    /// 命中的批准文件名；未命中时为 `None`。
-    pub approval: Option<String>,
-    /// 标准输出。
-    pub stdout: String,
-    /// 标准输出是否被截断。
-    pub stdout_cut: bool,
-    /// 标准错误。
-    pub stderr: String,
-    /// 标准错误是否被截断。
-    pub stderr_cut: bool,
-}
+pub type Answered = Answer;
 
-impl Answered {
+impl Answer {
     /// 是否执行成功；判定依据只有状态串本身。
     pub fn is_ok(&self) -> bool {
         self.status == Outcome::OK
-    }
-}
-
-impl<'a> From<Answer<'a>> for Answered {
-    fn from(answer: Answer<'a>) -> Self {
-        Self {
-            trace: answer.trace,
-            status: answer.status.to_owned(),
-            errno: answer.errno,
-            code: answer.code,
-            advice: answer.advice.to_owned(),
-            reason: answer.reason.map(str::to_owned),
-            approval: answer.approval.map(str::to_owned),
-            stdout: answer.stdout.to_owned(),
-            stdout_cut: answer.stdout_cut,
-            stderr: answer.stderr.to_owned(),
-            stderr_cut: answer.stderr_cut,
-        }
     }
 }
 
@@ -205,15 +167,15 @@ fn reject(action: &str, trace: TraceId, kind: FailKind, principal: &str) -> Exch
 fn render(outcome: &Outcome) -> String {
     let answer = Answer {
         trace: outcome.trace.to_hex(),
-        status: outcome.status,
+        status: outcome.status.to_owned(),
         errno: outcome.errno,
         code: outcome.code,
-        advice: outcome.advice,
-        reason: outcome.reason,
-        approval: outcome.approval.as_deref(),
-        stdout: &outcome.stdout.text,
+        advice: outcome.advice.to_owned(),
+        reason: outcome.reason.map(str::to_owned),
+        approval: outcome.approval.clone(),
+        stdout: outcome.stdout.text.clone(),
         stdout_cut: outcome.stdout.truncated,
-        stderr: &outcome.stderr.text,
+        stderr: outcome.stderr.text.clone(),
         stderr_cut: outcome.stderr.truncated,
     };
     serde_json::to_string(&answer).unwrap_or_else(|_| INTERNAL.to_owned())
@@ -273,7 +235,7 @@ mod tests {
         let out = handle(&ask("disk.grow", TRACE), "uid:1000");
         let answer: Answer =
             serde_json::from_str(&out.answer).expect("守护自己的应答必须能按表读回");
-        let answered = Answered::from(answer);
+        let answered = answer;
         assert_eq!(answered.trace, TRACE);
         assert_eq!(answered.status, "unsupported");
         assert_eq!(answered.errno, FailKind::Unsupported.errno());
@@ -282,8 +244,19 @@ mod tests {
         assert!(!answered.stdout_cut && !answered.stderr_cut);
         assert!(!answered.is_ok(), "unsupported 不是成功");
 
-        // 成功路径的同型往返：状态串转回借用形态再读一遍，仍逐列一致。
+        // 同一条应答再读一遍，字段逐个仍相等（客户端可跨帧留存）。
         let reparsed: Answer = serde_json::from_str(&out.answer).expect("再读一遍仍成立");
-        assert_eq!(Answered::from(reparsed), answered);
+        assert_eq!(reparsed, answered);
+    }
+
+    /// 输出里含转义字符时仍能读回：借用型字段在这里会解析失败。
+    #[test]
+    fn an_answer_with_escaped_output_parses() {
+        let line = r#"{"trace":"9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40","status":"ok","errno":0,"code":0,"advice":"","stdout":"{\"schema\": 1, \"disk\": \"sda\"}","stdout_cut":false,"stderr":"第一行\n第二行","stderr_cut":true}"#;
+        let answer: Answer = serde_json::from_str(line).expect("含转义的应答必须能读回");
+        assert_eq!(answer.stdout, r#"{"schema": 1, "disk": "sda"}"#);
+        assert_eq!(answer.stderr, "第一行\n第二行");
+        assert!(answer.stderr_cut);
+        assert!(answer.is_ok());
     }
 }
