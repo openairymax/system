@@ -749,7 +749,13 @@ impl App {
             clip_cols(TITLE, area.head.w.saturating_sub(1)),
             self.theme.bar,
         );
-        let lines = self.scroll.view(area.body.w, area.body.h);
+        // 输入行压在正文最后一行：先为它留出一行，最新一条话语才不会被盖住。
+        let view = if self.edit.is_open() {
+            area.body.h.saturating_sub(1)
+        } else {
+            area.body.h
+        };
+        let lines = self.scroll.view(area.body.w, view);
         for (at, line) in lines.iter().enumerate() {
             let at = at as u16;
             if at >= area.body.h {
@@ -1517,6 +1523,21 @@ mod tests {
         app.ime_reply(answer(None, Outcome::Commit("好".to_owned())));
         app.draw();
         assert!(text(&app).contains("好"));
+    }
+
+    #[test]
+    fn a_commit_stays_visible_when_the_view_is_full() {
+        let mut app = wide();
+        let _asks = line(&mut app);
+        for n in 0..40 {
+            app.note(format!("填充 {n}"));
+        }
+        app.step(&[key(KEY_F2, false)]);
+        app.ime_reply(answer(None, Outcome::Commit("中".to_owned())));
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("你 · 中"), "满屏时最新话语不得被输入行盖住");
+        assert!(screen.contains("输入：键入拼音"), "输入行仍在正文末行");
     }
 
     #[test]
