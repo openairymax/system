@@ -15,6 +15,9 @@
 # unavailable / busy，客户端收到显式失败后由界面决定是否重试。
 # 模型或权限变化后须显式 restart，见 SPEC.md §9。
 #
+# 崩溃重启不受 systemd 默认限流（10 s 内 5 次）约束：语音与输入法同属
+# 会话面，守护反复失败时仍须自动回到可用，频繁重启由 RestartSec 定节拍。
+#
 # SSoT: 0.0.5 方案 §17.16.2 C3-04；asr-gateway/SPEC.md §9。
 # ===========================================================================
 [Unit]
@@ -24,6 +27,7 @@ DefaultDependencies=no
 After=local-fs.target
 Before=airy-session-choice.service boot-tui.service
 Wants=local-fs.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

@@ -12,11 +12,14 @@
 // 第一次真正用到输入法时才 probe，并把结果收敛为四态——
 //   · Ready：open 得到 idle，后续请求照常收发；
 //   · Missing：socket 不存在或无人监听，按键按普通字符继续走；
-//   · Slow：对端接受连接却不在 READ_MS 内应答，或应答与请求对不上；
-//   · Recovering：会话曾经建立，随后链路断开（守护被杀或崩溃）。
-// Missing 与 Slow 都是显式降级，不重试、不阻塞：下一次按键再探一次，
-// 守护恢复后自然回到 Ready。慢与缺失的阈值来自 boot-ime 的观测口径，
-// 本模块不重新发明数字。
+//   · Slow：握手阶段对端接受连接却不在 READ_MS 内应答（会话尚未建立）；
+//   · Recovering：会话曾经建立，随后任何一次收发失败。
+// 会话建立之后不区分「对端已死」与「对端卡住」：写可能成功而读超时，
+// 也可能直接 EPIPE，客户端都只能按链路断处理——保留连接会让这次按键
+// 静默丢失，切连接、重连并按 seq 重放才能把组合补回来。Slow 因此只属于
+// 探测阶段。Missing 与 Slow 都是显式降级，不重试、不阻塞：下一次按键再
+// 探一次，守护恢复后自然回到 Ready。慢与缺失的阈值来自 boot-ime 的观测
+// 口径，本模块不重新发明数字。
 //
 // 崩溃恢复靠一份未提交键环：组合期间的每个帧在发出前就进环，收到应答
 // 也不出环——守护可能在下一次应答前被杀，出环就丢了 preedit。提交或
@@ -41,7 +44,7 @@ use super::link::{Client, Trouble};
 /// 建立连接后等待 open 应答的毫秒数；与守护的慢阈值同量级。
 pub const CONNECT_MS: u64 = 50;
 
-/// 单次请求等待应答的毫秒数；超时即降级为 [`State::Slow`]。
+/// 单次请求等待应答的毫秒数；超时按链路断处理，走重连重放。
 pub const READ_MS: u64 = 50;
 
 /// 客户端四态；任何非 Ready 状态都不阻断按键。
@@ -53,7 +56,7 @@ pub enum State {
     Ready,
     /// socket 不存在或无人监听。
     Missing,
-    /// 对端无应答或应答与请求对不上。
+    /// 握手阶段对端无应答或应答与请求对不上。
     Slow,
     /// 会话曾建立，链路随后断开；重连并重放未提交键中。
     Recovering,
@@ -164,12 +167,9 @@ impl Ime {
     fn replay(&mut self) -> Result<(), State> {
         let frames: Vec<Frame> = self.recall.iter().cloned().collect();
         for frame in frames {
-            let outcome = match self.exchange(&frame) {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    self.core.cut();
-                    return Err(State::Recovering);
-                }
+            let Some(outcome) = self.exchange(&frame) else {
+                self.core.cut();
+                return Err(State::Recovering);
             };
             self.restored = Some((frame.seq, outcome));
         }
@@ -178,8 +178,9 @@ impl Ime {
 
     /// 发一帧并读回应答；序号在发送前递增，open 固定为 0。
     ///
-    /// 失败分两类：对端关闭（EOF 或写失败）说明链路没了，走恢复；
-    /// 读超时说明对端还活着但不应答，按 `ime=slow` 降级，不重连。
+    /// 会话已建立，任何失败都按链路断处理：写失败与 EOF 是显式的链路
+    /// 消失，读超时则可能是对端已死或卡住，客户端无从区分；保留连接会让
+    /// 这次按键静默丢失，重连重放才能把组合补回来。
     fn request(&mut self, msg: Msg, key: Option<String>, index: Option<u8>) -> Option<Outcome> {
         if self.probe() != State::Ready {
             return None;
@@ -191,37 +192,32 @@ impl Ime {
         frame.index = index;
         self.remember(&frame);
         match self.exchange(&frame) {
-            Ok(outcome) => {
+            Some(outcome) => {
                 self.after(msg);
                 Some(outcome)
             }
-            Err(down) => self.fail(seq, down),
+            None => self.fail(seq),
         }
     }
 
-    /// 按会话与序号校验一次收发；粗分「链路断」与「对端慢」。
-    fn exchange(&mut self, frame: &Frame) -> Result<Outcome, bool> {
-        let link = self.core.link().ok_or(true)?;
-        if ipc::write(&mut link.stream, frame).is_err() {
-            return Err(true);
-        }
+    /// 按会话与序号校验一次收发；任何失败都按链路断上报（`None`）。
+    fn exchange(&mut self, frame: &Frame) -> Option<Outcome> {
+        let link = self.core.link()?;
+        ipc::write(&mut link.stream, frame).ok()?;
         match reply::read(&mut link.reader) {
             Ok(reply) if reply.session == frame.session && reply.seq == frame.seq => {
-                Ok(reply.outcome)
+                Some(reply.outcome)
             }
-            Ok(_) => Err(true),
-            Err(ipc::IpcError::Eof) => Err(true),
-            Err(_) => Err(false),
+            _ => None,
         }
     }
 
-    /// 失败落状态：链路断则进 Recovering 并立即重连一次，慢则只报 slow。
-    fn fail(&mut self, seq: u64, down: bool) -> Option<Outcome> {
+    /// 失败落状态：切连接、进 Recovering，并立即重连重放一次。
+    ///
+    /// Recovering 期间重连失败不退回 Missing／Slow——那会让界面在守护
+    /// 重启的几百毫秒里闪成「没有输入法」；保持 Recovering 直到成功。
+    fn fail(&mut self, seq: u64) -> Option<Outcome> {
         self.core.cut();
-        if !down {
-            self.core.mark(State::Slow);
-            return None;
-        }
         self.core.mark(State::Recovering);
         self.restored = None;
         if self.probe() != State::Ready {
@@ -517,6 +513,49 @@ mod tests {
         );
         ime.close();
         second.join().expect("第二个守护退出");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 会话建立后对端沉默：写成功、读超时，必须按链路断恢复而不是报 slow。
+    #[test]
+    fn a_silent_session_recovers_instead_of_reporting_slow() {
+        let path = sock("silent-session");
+        let listener = UnixListener::bind(&path).expect("可监听");
+        let server = thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(mut writer) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream);
+            for _ in 0..2 {
+                let Ok(frame) = ipc::read(&mut reader) else {
+                    return;
+                };
+                let reply = Reply::new(frame.session.clone(), frame.seq, answer(&frame));
+                if reply::write(&mut writer, &reply).is_err() {
+                    return;
+                }
+            }
+            let _ = ipc::read(&mut reader);
+            thread::sleep(Duration::from_millis(120));
+            drop(reader);
+            drop(writer);
+        });
+        let mut ime = Ime::new(&path, "s-6");
+        assert_eq!(ime.probe(), State::Ready);
+        assert!(matches!(ime.key("z"), Some(Outcome::Composing { .. })));
+        let started = Instant::now();
+        assert_eq!(ime.key("h"), None, "对端沉默，本次按键没有应答");
+        assert_eq!(ime.state(), State::Recovering, "已建会话的超时必须走恢复");
+        assert_eq!(ime.status(), Some("recovering"));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "恢复态必须在 200 ms 内可见（实际 {:?}）",
+            started.elapsed()
+        );
+        server.join().expect("沉默守护退出");
         let _ = std::fs::remove_file(&path);
     }
 }

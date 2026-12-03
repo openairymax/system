@@ -1017,8 +1017,17 @@ BOOT_DAEMON_BASE: dict[tuple[str, str], str] = {
     ("Install", "WantedBy"): "sysinit.target",
 }
 
+# 输入面（输入法与语音）的守护必须在反复失败后仍能自动回到可用：systemd
+# 默认 10 s/5 次的启动限流会把崩溃循环的守护永久留在 failed，界面只能等
+# 人工 reset-failed。重启节拍仍由 RestartSec=200ms 控制，因此把限流关闭；
+# 执行面守护不在此列，它崩溃时动作面本应 fail-closed。
+INPUT_RESTART: dict[tuple[str, str], str] = {
+    ("Unit", "StartLimitIntervalSec"): "0",
+}
+
 BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
     **BOOT_DAEMON_BASE,
+    **INPUT_RESTART,
     ("Service", "ExecStart"): "/usr/bin/boot-ime",
     ("Service", "PrivateDevices"): "yes",
 }
@@ -1033,6 +1042,7 @@ ASR_GATEWAY = "asr-gateway.service"
 
 ASR_PAIRS: dict[tuple[str, str], str] = {
     **BOOT_DAEMON_BASE,
+    **INPUT_RESTART,
     ("Service", "SupplementaryGroups"): "audio",
     ("Service", "ExecStart"): "/usr/bin/asr-gateway",
 }
