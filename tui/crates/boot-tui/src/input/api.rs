@@ -186,10 +186,12 @@ impl Api {
         Self::at(Path::new(SOCKET))
     }
 
-    /// 在指定路径上打开意图入口；路径已存在即失败，不顶掉可能的在服实
-    /// 例。残留文件由运行时目录（tmpfs）或单元清理。
+    /// 在指定路径上打开意图入口：上一次会话留下的死套接字先回收再重绑，
+    /// 有活实例在听则失败而不顶掉。绑定后与另外三个守护同样收到 0660，
+    /// 让同组的外部客户端能连；/run/airy 是共用运行时目录，权限口径只能
+    /// 一致，否则只有属主可连。
     pub fn at(path: &Path) -> Result<Self, Refusal> {
-        let listener = UnixListener::bind(path).map_err(|_| Refusal::unavailable("api"))?;
+        let listener = run_sock::bind(path).map_err(|_| Refusal::unavailable("api"))?;
         listener
             .set_nonblocking(true)
             .map_err(|_| Refusal::unavailable("api"))?;

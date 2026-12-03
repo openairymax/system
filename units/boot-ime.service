@@ -8,8 +8,9 @@
 #
 # RuntimeDirectory=airy 由本单元创建 /run/airy；Preserve=yes 让目录跨停止
 # 保留。守护启动时探测已有路径：connect 被拒说明上次留下的死套接字，删掉
-# 重绑；连得上说明另一个实例在服务，启动失败而不抢占。UMask=0077 让 bind
-# 出来的套接字只有属主可读写。
+# 重绑；连得上说明另一个实例在服务，启动失败而不抢占。UMask=0077 只约束
+# 进程新建的其他文件；套接字由 run-sock 在绑定后显式收到 0660，属组
+# amuser 因而可连，其他用户仍无权限。
 #
 # 词典读不到时不退出：打一次 ime=no-dict，用空词典继续服务，由界面决定
 # 是否放行输入（§14.6）。因此 Restart 只覆盖真正的进程失败，不覆盖
@@ -28,9 +29,10 @@ Wants=local-fs.target
 [Service]
 Type=simple
 User=amuser
+Group=amuser
 UMask=0077
 RuntimeDirectory=airy
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=0770
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/boot-ime
 Restart=on-failure

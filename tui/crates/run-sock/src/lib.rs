@@ -25,7 +25,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::thread;
@@ -39,16 +39,21 @@ const PROBE_LINGER_MS: u64 = 25;
 
 /// 绑定 `path`，撞上 `EADDRINUSE` 时先判定占用者再决定回收还是拒绝。
 ///
-/// 返回的监听者已在 `path` 上；调用方若需要收紧权限，在此之后设置。
+/// 绑定成功后把套接字收到 `0660`（属主与属组可读写）。共用运行时目录的
+/// 几个守护以不同用户运行：套接字若沿用调用方的 `UMask=0077` 会只剩属主
+/// 可读写，同组客户端（`amuser`）连接即 `EACCES`。属组由单元的 `Group=`
+/// 决定，因此这里只放行属组，不放开其他用户。
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    match UnixListener::bind(path) {
-        Ok(listener) => Ok(listener),
+    let listener = match UnixListener::bind(path) {
+        Ok(listener) => listener,
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
             reclaim(path)?;
-            UnixListener::bind(path)
+            UnixListener::bind(path)?
         }
-        Err(error) => Err(error),
-    }
+        Err(error) => return Err(error),
+    };
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
 }
 
 /// 回收上次异常退出留下的套接字。
@@ -121,6 +126,17 @@ mod tests {
         let path = dir.join("fresh.sock");
         let listener = bind(&path).expect("空路径应能绑定");
         assert!(UnixStream::connect(&path).is_ok(), "新监听者应能连上");
+        drop(listener);
+        fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    #[test]
+    fn bound_socket_is_group_writable() {
+        let dir = scratch("mode");
+        let path = dir.join("mode.sock");
+        let listener = bind(&path).expect("空路径应能绑定");
+        let mode = fs::metadata(&path).expect("取元数据").permissions().mode();
+        assert_eq!(mode & 0o777, 0o660, "属主与属组可读写，其他用户无权限");
         drop(listener);
         fs::remove_dir_all(&dir).expect("清理");
     }

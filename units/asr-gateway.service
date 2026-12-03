@@ -28,10 +28,11 @@ Wants=local-fs.target
 [Service]
 Type=simple
 User=amuser
+Group=amuser
 SupplementaryGroups=audio
 UMask=0077
 RuntimeDirectory=airy
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=0770
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/asr-gateway
 Restart=on-failure

@@ -48,6 +48,7 @@ airy-tui-exec = { path = "../airy-tui-exec" }
 asr-gateway = { path = "../asr-gateway" }
 boot-ime = { path = "../boot-ime" }
 intent = { path = "../intent" }
+run-sock = { path = "../run-sock" }
 rustix.workspace = true
 serde_json.workspace = true
 signal-hook = { version = "0.3.18", default-features = false }

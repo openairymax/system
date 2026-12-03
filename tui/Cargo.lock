@@ -57,6 +57,7 @@ dependencies = [
  "asr-gateway",
  "boot-ime",
  "intent",
+ "run-sock",
  "rustix",
  "serde_json",
  "signal-hook",
