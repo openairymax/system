@@ -22,6 +22,11 @@
 #   - 状态不是 enabled 即失败（masked 的单元 enable 无效，管理员有意关闭
 #     时应当 mask，此时这里的失败是正确结论，不是误报）。
 #   - 每项一行 unit=<名> state=<态>，装机段把整行打到串口，卡住即可归因。
+#   - 清单第二列可写 enable，表示只下启用位、不立即启动。占用会话终端的
+#     单元必须这样标：升级发生在已经跑着会话的机器上，立即启动会重置并挂断
+#     tty1，把正在显示的会话打掉。启动属于开机流程或显式切换事务，不属于
+#     升级重放——用运行期条件判断去拦截是「先查后做」，与启动作业并发时
+#     并不可靠。
 #
 # 退出码：0 全部落位；1 有单元未落位；2 用法错误。
 # ===========================================================================
@@ -63,9 +68,9 @@ sysctl_cmd() {
 }
 
 enable_one() {
-    local unit="$1" state=
+    local unit="$1" mode="$2" state=
 
-    if [ -n "${root}" ] || [ "${start}" -eq 0 ]; then
+    if [ -n "${root}" ] || [ "${start}" -eq 0 ] || [ "${mode}" = enable ]; then
         sysctl_cmd enable "${unit}" >/dev/null 2>&1 || :
     else
         sysctl_cmd enable --now --no-block "${unit}" >/dev/null 2>&1 || :
@@ -77,9 +82,9 @@ enable_one() {
 }
 
 rc=0
-while read -r unit _ || [ -n "${unit}" ]; do
+while read -r unit mode _ || [ -n "${unit}" ]; do
     case "${unit}" in ''|'#'*) continue ;; esac
-    enable_one "${unit}" || rc=1
+    enable_one "${unit}" "${mode:-now}" || rc=1
 done <"${file}"
 
 exit "${rc}"
