@@ -285,7 +285,9 @@ impl Shared {
             return Err(AsrError::Capture);
         }
         let bytes = fs::read(&path).map_err(|_| AsrError::Capture)?;
-        let pulse = wav::decode(&bytes)?;
+        // 采集产物解不开属于采集路径的失败：报「语音采集失败」，不能沿用
+        // 模型容器的字段文案，否则用户会去查一份本来没有问题的清单。
+        let pulse = wav::decode(&bytes).map_err(|_| AsrError::Capture)?;
         let (text, confidence) = self.bank.recognize(&pulse.samples)?;
         let digest = format!("sha256:{}", intent::sha256::hex(&bytes));
         let audio = AudioRef::new(path.display().to_string(), digest, pulse.duration_ms())?;

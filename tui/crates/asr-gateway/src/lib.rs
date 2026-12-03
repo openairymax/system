@@ -72,11 +72,9 @@ impl AsrError {
 impl fmt::Display for AsrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::Io => "清单或模型不可读",
-            Self::Json => "清单不是合法 JSON",
+            Self::Io | Self::Json => "清单或模型不可读",
             Self::Field => "清单字段取值非法",
-            Self::Size => "模型字节数与清单不符",
-            Self::Digest => "模型摘要与清单不符",
+            Self::Size | Self::Digest => "模型与清单不符",
             Self::Empty => "识别结果为空",
             Self::NoModel => "模型不可用",
             Self::Device => "录音设备不可用",
