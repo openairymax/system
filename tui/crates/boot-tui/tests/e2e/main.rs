@@ -15,7 +15,7 @@
 // 内部状态。
 //
 // 覆盖 AC-A10：冷启动两侧选择、命令行旁路、记住上次选择、双向切换、注销回落、
-// 忙碌拒绝、失败回滚、幂等；全程不重启机器。
+// 忙碌拒绝（单元状态与事务凭据）、陈旧凭据回收、失败回滚、幂等；全程不重启机器。
 // ===========================================================================
 
 //! 会话选择与运行期切换的端到端判据。
@@ -399,6 +399,47 @@ fn 系统忙时拒绝切换() {
     expect_page(&root, "mode", "gui");
     expect_page(&root, "desired", "gui");
     expect_no_start(&root);
+}
+
+#[test]
+fn 切换凭据在途时两侧都拒绝() {
+    let root = Root::new("locked");
+    root.seed_page("mode", "gui");
+    root.seed_page("desired", "gui");
+    let lock = format!("{SESSION}/.switching");
+    root.write(&lock, &format!("{}\n", std::process::id()));
+    let user: &[&str] = &["tui"];
+    let worker: &[&str] = &["--switch", "tui"];
+    for args in [user, worker] {
+        let out = root.mode(args);
+        expect_code(&out, 3, "事务凭据被占用时拒绝");
+        assert!(
+            stderr(&out).contains("state=busy"),
+            "期望 journal 记 state=busy，实际 stderr={}",
+            stderr(&out)
+        );
+    }
+    expect_page(&root, "mode", "gui");
+    expect_page(&root, "desired", "gui");
+    expect_no_start(&root);
+    assert!(root.at(&lock).exists(), "非持锁方不得删除他人凭据");
+}
+
+#[test]
+fn 陈旧凭据可被接管() {
+    let root = Root::new("stale");
+    root.seed_page("mode", "gui");
+    root.seed_page("desired", "gui");
+    root.unit("lightdm.service", "active");
+    let mut probe = Command::new("true").spawn().expect("起短命子进程");
+    let pid = probe.id();
+    probe.wait().expect("等短命子进程退出");
+    let lock = format!("{SESSION}/.switching");
+    root.write(&lock, &format!("{pid}\n"));
+    let out = root.mode(&["--switch", "tui"]);
+    expect_code(&out, 0, "陈旧凭据接管后完成切换");
+    expect_page(&root, "mode", "tui");
+    assert!(!root.at(&lock).exists(), "事务结束必须释放凭据");
 }
 
 #[test]
