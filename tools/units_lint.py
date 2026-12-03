@@ -931,6 +931,13 @@ SESSION_CHOICE_PAIRS: dict[tuple[str, str], str] = {
     ("Service", "TTYReset"): "yes",
     ("Service", "TTYVHangup"): "yes",
     ("Service", "TimeoutStartSec"): "150",
+    # 只在没有会话占用终端时开口：升级路径的 %posttrans 会在运行中的机器上
+    # 重放 boot-set，判据把这次重放挡下，避免选择器与 boot-tui 同占 tty1。
+    (
+        "Service",
+        "ExecCondition",
+    ): "/usr/lib/airymaxos/desktop/airy-session-cond.sh idle"
+       " airy-session-choice.service",
     (
         "Service",
         "ExecStart",
