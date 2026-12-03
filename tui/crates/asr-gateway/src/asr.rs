@@ -11,7 +11,6 @@
 // audio-ref 的摘要引用按接口册 §3.2 固定为 `sha256:<64 位十六进制>`。
 // ===========================================================================
 
-use crate::capture::Model;
 use crate::AsrError;
 
 /// 一次语音输入的可观测状态；字符串即状态栏取值。
@@ -38,14 +37,6 @@ impl Availability {
         }
     }
 
-    /// 由已校验的模型推出可用性；`None` 即显式不可用。
-    pub fn for_model(model: Option<&Model>) -> Self {
-        match model {
-            Some(_) => Self::Ready,
-            None => Self::Unavailable,
-        }
-    }
-
     /// 由状态栏取值还原；未知取值返回 `None`，不做近似匹配。
     pub fn from_status(text: &str) -> Option<Self> {
         Some(match text {
@@ -60,19 +51,6 @@ impl Availability {
     /// 是否允许开始一次采集。
     pub fn usable(&self) -> bool {
         matches!(self, Self::Ready)
-    }
-
-    /// 不可采集时的具体错误；就绪返回 `None`。
-    ///
-    /// 会话建立时固定下来的状态必须原样回显：设备被占用时若报「模型不可
-    /// 用」，状态栏就会把 busy 说成 unavailable，两个故障再也分不开。
-    pub fn refusal(&self) -> Option<AsrError> {
-        match self {
-            Self::Ready => None,
-            Self::Unavailable => Some(AsrError::NoModel),
-            Self::Busy => Some(AsrError::Busy),
-            Self::Empty => Some(AsrError::Empty),
-        }
     }
 }
 
@@ -243,11 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_is_explicitly_unavailable() {
-        assert_eq!(Availability::for_model(None), Availability::Unavailable);
-    }
-
-    #[test]
     fn status_tokens_roundtrip() {
         for state in [
             Availability::Ready,
@@ -261,16 +234,12 @@ mod tests {
         assert_eq!(Availability::from_status(""), None);
     }
 
+    /// 设备与模型不可用共用状态栏取值，但说明必须能分出是哪一件。
     #[test]
-    fn refusal_keeps_the_visible_token() {
-        assert_eq!(Availability::Ready.refusal(), None);
-        for state in [
-            Availability::Unavailable,
-            Availability::Busy,
-            Availability::Empty,
-        ] {
-            let error = state.refusal().expect("不可采集");
-            assert_eq!(error.availability(), state);
-        }
+    fn device_and_model_failures_stay_distinguishable() {
+        assert_eq!(AsrError::Device.availability(), Availability::Unavailable);
+        assert_eq!(AsrError::NoModel.availability(), Availability::Unavailable);
+        assert_ne!(AsrError::Device.to_string(), AsrError::NoModel.to_string());
+        assert_eq!(AsrError::Device.to_string(), "录音设备不可用");
     }
 }

@@ -356,19 +356,23 @@ pub enum Step {
     Reply(Reply),
 }
 
-/// 一个语音会话；模型可用性在建立时固定。
+/// 一个语音会话；拒绝原因在建立时固定。
 #[derive(Debug)]
 pub struct Session {
     id: String,
     last: u64,
     phase: Phase,
-    gate: Availability,
+    refusal: Option<AsrError>,
     pending: Option<u64>,
 }
 
 impl Session {
-    /// 建立会话；空标识或不可用模型不会让会话进入可采集状态。
-    pub fn open(id: impl Into<String>, gate: Availability) -> Result<Self, IpcError> {
+    /// 建立会话；空标识或不可采集的通道都不会让会话进入采集态。
+    ///
+    /// `refusal` 是网关启动时固定的失败原因，就绪为 `None`。会话原样回显
+    /// 它，不按状态栏取值反推——`unavailable` 至少有两种成因，反推会把
+    /// 「设备不可用」说成「模型不可用」。
+    pub fn open(id: impl Into<String>, refusal: Option<AsrError>) -> Result<Self, IpcError> {
         let id = id.into();
         if id.is_empty() {
             return Err(IpcError::Field);
@@ -377,7 +381,7 @@ impl Session {
             id,
             last: 0,
             phase: Phase::Idle,
-            gate,
+            refusal,
             pending: None,
         })
     }
@@ -438,9 +442,9 @@ impl Session {
         }
     }
 
-    /// 开始采集；模型不可用与设备占用都回显式失败。
+    /// 开始采集；通道不可用与设备占用都回显式失败。
     fn start(&mut self) -> Reply {
-        if let Some(error) = self.gate.refusal() {
+        if let Some(error) = self.refusal {
             return Reply::Fail(Failure::of(error));
         }
         if self.phase == Phase::Recording {
@@ -719,18 +723,31 @@ mod tests {
 
     #[test]
     fn unavailable_model_fails_start() {
-        let mut session = Session::open("s-1", Availability::Unavailable).expect("可建立");
+        let mut session = Session::open("s-1", Some(AsrError::NoModel)).expect("可建立");
         let step = session.apply(&frame(Request::Start)).expect("可处理");
         let Step::Reply(Reply::Fail(fail)) = step else {
             panic!("应回显式失败: {step:?}");
         };
         assert_eq!(fail.status(), Availability::Unavailable);
+        assert_eq!(fail.detail(), "模型不可用");
         assert_eq!(session.phase(), Phase::Idle);
+    }
+
+    /// 设备与模型同为 `unavailable`，说明必须保留启动时的真实原因。
+    #[test]
+    fn an_unusable_device_keeps_its_own_detail() {
+        let mut session = Session::open("s-1", Some(AsrError::Device)).expect("可建立");
+        let step = session.apply(&frame(Request::Start)).expect("可处理");
+        let Step::Reply(Reply::Fail(fail)) = step else {
+            panic!("应回显式失败: {step:?}");
+        };
+        assert_eq!(fail.status(), Availability::Unavailable);
+        assert_eq!(fail.detail(), "录音设备不可用");
     }
 
     #[test]
     fn a_held_device_fails_start_as_busy() {
-        let mut session = Session::open("s-1", Availability::Busy).expect("可建立");
+        let mut session = Session::open("s-1", Some(AsrError::Busy)).expect("可建立");
         let step = session.apply(&frame(Request::Start)).expect("可处理");
         let Step::Reply(Reply::Fail(fail)) = step else {
             panic!("应回显式失败: {step:?}");
@@ -741,7 +758,7 @@ mod tests {
 
     #[test]
     fn second_start_reports_busy() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         assert_eq!(
             session.apply(&frame(Request::Start)).expect("可处理"),
             Step::Reply(Reply::Ready)
@@ -757,7 +774,7 @@ mod tests {
 
     #[test]
     fn stop_without_start_is_phase_error() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         assert!(matches!(
             session.apply(&frame(Request::Stop)),
             Err(IpcError::Phase)
@@ -766,7 +783,7 @@ mod tests {
 
     #[test]
     fn stop_then_submit_yields_result() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         session.apply(&frame(Request::Start)).expect("可开始");
         let stop = Frame::new("s-1", 2, Request::Stop);
         assert_eq!(
@@ -781,7 +798,7 @@ mod tests {
 
     #[test]
     fn empty_result_reports_empty() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         session.apply(&frame(Request::Start)).expect("可开始");
         session
             .apply(&Frame::new("s-1", 2, Request::Stop))
@@ -795,7 +812,7 @@ mod tests {
 
     #[test]
     fn submit_without_stop_is_phase_error() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         session.apply(&frame(Request::Start)).expect("可开始");
         assert!(matches!(
             session.submit(1, Ok(heard())),
@@ -805,7 +822,7 @@ mod tests {
 
     #[test]
     fn cancel_returns_to_idle() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         session.apply(&frame(Request::Start)).expect("可开始");
         session
             .apply(&Frame::new("s-1", 2, Request::Cancel))
@@ -821,7 +838,7 @@ mod tests {
 
     #[test]
     fn foreign_session_is_rejected() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         assert!(matches!(
             session.apply(&Frame::new("s-2", 1, Request::Open)),
             Err(IpcError::Foreign)
@@ -830,7 +847,7 @@ mod tests {
 
     #[test]
     fn stale_seq_is_rejected() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         session.apply(&frame(Request::Open)).expect("可处理");
         assert!(matches!(
             session.apply(&frame(Request::Open)),
@@ -840,7 +857,7 @@ mod tests {
 
     #[test]
     fn closed_session_is_rejected() {
-        let mut session = Session::open("s-1", Availability::Ready).expect("可建立");
+        let mut session = Session::open("s-1", None).expect("可建立");
         assert_eq!(
             session
                 .apply(&Frame::new("s-1", 1, Request::Close))

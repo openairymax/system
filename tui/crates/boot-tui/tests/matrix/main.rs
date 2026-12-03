@@ -72,7 +72,7 @@ fn non_letters_never_become_text() {
 /// C2 成功：就绪的模型走完采集与识别，交回可编辑的文本。
 #[test]
 fn voice_capture_yields_a_transcript() {
-    let mut voice = Voice::open("v-1", Availability::Ready).expect("可开会话");
+    let mut voice = Voice::open("v-1", None).expect("可开会话");
     assert_eq!(asked(&mut voice, 1, Request::Open), Reply::Ready);
     assert_eq!(asked(&mut voice, 2, Request::Start), Reply::Ready);
     assert_eq!(
@@ -92,7 +92,7 @@ fn voice_capture_yields_a_transcript() {
 /// C2 失败：没有模型就是显式 unavailable，不退化成键盘输入。
 #[test]
 fn voice_without_a_model_fails_instead_of_falling_back() {
-    let mut voice = Voice::open("v-1", Availability::Unavailable).expect("可开会话");
+    let mut voice = Voice::open("v-1", Some(AsrError::NoModel)).expect("可开会话");
     match voice
         .apply(&VoiceFrame::new("v-1", 1, Request::Start))
         .expect("可受理")
@@ -100,7 +100,7 @@ fn voice_without_a_model_fails_instead_of_falling_back() {
         VoiceStep::Reply(Reply::Fail(fail)) => {
             assert_eq!(fail.status(), Availability::Unavailable);
             assert_eq!(fail.status().status(), "unavailable");
-            assert!(!fail.detail().is_empty(), "失败必须带可执行说明");
+            assert_eq!(fail.detail(), "模型不可用");
         }
         other => panic!("期望显式失败，实得 {other:?}"),
     }

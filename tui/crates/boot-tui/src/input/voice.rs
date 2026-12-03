@@ -301,7 +301,7 @@ fn grade(trouble: Trouble) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asr_gateway::{read_frame, write_answer, AudioRef, Session, Step};
+    use asr_gateway::{read_frame, write_answer, AsrError, AudioRef, Session, Step};
     use std::io::BufReader;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -335,18 +335,18 @@ mod tests {
 
     #[test]
     fn a_reply_carries_the_transcript_as_a_draft() {
-        let reply = Reply::new(None, Some(heard()));
+        let reply = Reply::new(Ask::Stop, None, Some(heard()));
         let (text, given, audio) = reply.heard().expect("识别结果");
         assert_eq!(text, "打开终端");
         assert!((given - 0.9).abs() < f32::EPSILON);
         assert_eq!(audio.path, "/run/airy/asr-1.wav");
         assert_eq!(audio.duration_ms, 1_200);
         assert!(audio.digest.starts_with("sha256:"));
-        assert!(Reply::new(Some("empty"), None).heard().is_none());
+        assert!(Reply::new(Ask::Stop, Some("empty"), None).heard().is_none());
     }
 
     /// 一个按契约应答的假网关；采集直接以固定结果交回，不碰设备。
-    fn serve(listener: UnixListener, gate: Availability) {
+    fn serve(listener: UnixListener, refusal: Option<AsrError>) {
         thread::spawn(move || {
             let Ok((stream, _)) = listener.accept() else {
                 return;
@@ -355,7 +355,7 @@ mod tests {
                 return;
             };
             let mut reader = BufReader::new(stream);
-            let mut session = Session::open("s-1", gate).expect("会话");
+            let mut session = Session::open("s-1", refusal).expect("会话");
             while let Ok(frame) = read_frame(&mut reader) {
                 let reply = match session.apply(&frame) {
                     Ok(Step::Capture) => session.submit(frame.seq(), Ok(heard())).expect("交回"),
@@ -377,7 +377,7 @@ mod tests {
     fn ready_roundtrip_follows_the_reply_contract() {
         let path = sock("ready");
         let listener = UnixListener::bind(&path).expect("可监听");
-        serve(listener, Availability::Ready);
+        serve(listener, None);
         let mut voice = VoiceSource::new(&path, "s-1");
         assert_eq!(voice.state(), State::Unknown, "构造不做 I/O");
         assert_eq!(voice.probe(), State::Ready);
@@ -395,7 +395,7 @@ mod tests {
     fn a_missing_model_is_reported_rather_than_swallowed() {
         let path = sock("nomodel");
         let listener = UnixListener::bind(&path).expect("可监听");
-        serve(listener, Availability::Unavailable);
+        serve(listener, Some(AsrError::NoModel));
         let mut voice = VoiceSource::new(&path, "s-1");
         assert_eq!(voice.probe(), State::Ready, "socket 活着时通道本身可建立");
         assert_eq!(voice.start(), Err(State::Unavailable));

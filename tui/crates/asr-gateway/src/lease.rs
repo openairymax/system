@@ -12,8 +12,9 @@
 // 崩溃）时内核自动释放，不存在陈旧锁；锁文件方案要么留死锁，要么再加
 // 一套回收策略，而这套策略本身又会出错。
 //
-// 打开设备只申请读权限：采集不需要写回设备。打开失败按 `asr=unavailable`
-// 处理（设备不存在、权限被撤销），与「模型缺失」共用同一个用户可见状态。
+// 打开设备只申请读权限：采集不需要写回设备。打开或加锁失败报
+// [`AsrError::Device`]，状态栏仍取 `asr=unavailable`，但拒绝说明指向
+// 设备本身，不会被误读成「模型不可用」。
 //
 // SSoT: 0.0.5 方案 §14.7、§14.13。
 // ===========================================================================
@@ -38,21 +39,21 @@ pub struct Lease {
 impl Lease {
     /// 独占认领设备。
     ///
-    /// 打不开报 `Io`（`asr=unavailable`），已被别的实例持锁报 `Busy`
-    /// （`asr=busy`）；两种情况都不带半开的设备继续跑。
+    /// 打不开或加不上锁报 `Device`（`asr=unavailable`），已被别的实例
+    /// 持锁报 `Busy`（`asr=busy`）；两种情况都不带半开的设备继续跑。
     pub fn claim(device: impl AsRef<Path>) -> Result<Self, AsrError> {
         let device = device.as_ref();
         let file = OpenOptions::new()
             .read(true)
             .open(device)
-            .map_err(|_| AsrError::Io)?;
+            .map_err(|_| AsrError::Device)?;
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Self {
                 device: device.to_path_buf(),
                 _file: file,
             }),
             Err(rustix::io::Errno::WOULDBLOCK) => Err(AsrError::Busy),
-            Err(_) => Err(AsrError::Io),
+            Err(_) => Err(AsrError::Device),
         }
     }
 
@@ -83,8 +84,8 @@ mod tests {
     fn a_missing_device_is_unavailable() {
         let path = scratch("missing");
         let gone = path.with_file_name("absent");
-        assert_eq!(Lease::claim(&gone).err(), Some(AsrError::Io));
-        assert_eq!(AsrError::Io.availability().status(), "unavailable");
+        assert_eq!(Lease::claim(&gone).err(), Some(AsrError::Device));
+        assert_eq!(AsrError::Device.availability().status(), "unavailable");
         let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
     }
 
@@ -104,8 +105,8 @@ mod tests {
             let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
             return;
         }
-        assert_eq!(Lease::claim(&path).err(), Some(AsrError::Io));
-        assert_eq!(AsrError::Io.availability().status(), "unavailable");
+        assert_eq!(Lease::claim(&path).err(), Some(AsrError::Device));
+        assert_eq!(AsrError::Device.availability().status(), "unavailable");
         let _ = fs::remove_dir_all(path.parent().expect("有父目录"));
     }
 

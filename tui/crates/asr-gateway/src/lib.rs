@@ -48,6 +48,12 @@ pub enum AsrError {
     Empty,
     /// 模型不可用（缺失或未通过校验）；表现为 `asr=unavailable`。
     NoModel,
+    /// 录音设备打不开或不能加锁；表现为 `asr=unavailable`。
+    Device,
+    /// 采集或落盘失败；表现为 `asr=unavailable`。
+    Capture,
+    /// 本地套接字绑不上或接受连接失败；表现为 `asr=unavailable`。
+    Socket,
     /// 录音设备被占用；表现为 `asr=busy`。
     Busy,
 }
@@ -73,6 +79,9 @@ impl fmt::Display for AsrError {
             Self::Digest => "模型摘要与清单不符",
             Self::Empty => "识别结果为空",
             Self::NoModel => "模型不可用",
+            Self::Device => "录音设备不可用",
+            Self::Capture => "语音采集失败",
+            Self::Socket => "本地套接字不可用",
             Self::Busy => "录音设备忙",
         };
         f.write_str(text)

@@ -148,11 +148,7 @@ fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
         .name("voice".to_owned())
         .spawn(move || {
             let mut voice = VoiceSource::new(ASR_SOCKET, session);
-            let _ = out.send(VoiceReply::new(
-                VoiceAsk::Probe,
-                voice.probe().word(),
-                None,
-            ));
+            let _ = out.send(VoiceReply::new(VoiceAsk::Probe, voice.probe().word(), None));
             for ask in rx {
                 if out.send(voice_step(&mut voice, ask)).is_err() {
                     break;
