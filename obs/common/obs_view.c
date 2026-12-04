@@ -209,6 +209,18 @@ int obs_row_cmp(const void *a, const void *b)
 	return x->id < y->id ? -1 : (x->id > y->id);
 }
 
+/* 目录缺失与目录不可读是两件事，调用方按 errno 区分时只关心前者。 */
+static int dir_missing(const char *path)
+{
+	DIR *d = opendir(path);
+
+	if (!d)
+		return errno == ENOENT;
+
+	closedir(d);
+	return 0;
+}
+
 int obs_scan(const char *root, const char *sub, const char *file,
 	     const char *metric, struct obs_row *rows, unsigned max)
 {
@@ -218,14 +230,25 @@ int obs_scan(const char *root, const char *sub, const char *file,
 	unsigned n = 0;
 	DIR *d;
 	int len;
+	int err;
 
 	len = snprintf(dir, sizeof(dir), "%s/%s", root, sub);
 	if (len < 0 || (size_t)len >= sizeof(dir))
 		return -1;
 
 	d = opendir(dir);
-	if (!d)
+	if (!d) {
+		/*
+		 * 内核按需创建 agents 子树：从未有 Agent 上报时该目录不存在，
+		 * 这是「还没有数据」而不是「观测面不可用」。根目录仍在时按空集
+		 * 返回，根目录也缺失才判失败，避免把未挂载冒充成空集。
+		 */
+		err = errno;
+		if (err == ENOENT && !dir_missing(root))
+			return 0;
+		errno = err;
 		return -1;
+	}
 
 	while ((e = readdir(d)) && n < max) {
 		unsigned id;

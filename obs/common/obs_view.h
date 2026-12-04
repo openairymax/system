@@ -69,7 +69,11 @@ int obs_cat(const char *root, const char *sub, unsigned id, const char *file);
 /* 行排序：指标降序，同值按 Agent 号升序。 */
 int obs_row_cmp(const void *a, const void *b);
 
-/* 扫描 <root>/<sub>/<id>/<file>，按 metric 取值；返回行数或 -1。 */
+/*
+ * 扫描 <root>/<sub>/<id>/<file>，按 metric 取值；返回行数。
+ * 子树尚未创建（还没有 Agent 上报）时返回 0 行；根目录缺失或读取
+ * 失败返回 -1，两种「没有数据」的区别由根目录是否存在划定。
+ */
 int obs_scan(const char *root, const char *sub, const char *file,
 	     const char *metric, struct obs_row *rows, unsigned max);
 
