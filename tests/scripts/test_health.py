@@ -179,6 +179,7 @@ class ExitCase(HealthCase):
         self.assertTrue(mark.exists())
         self.assertIn("FAIL", res.stdout)
         self.assertIn("fail=1", res.stdout)
+        self.assertIn("failed=daemons:agentrt-mem.service", res.stdout)
 
     def test_threshold(self) -> None:
         self.pmem()

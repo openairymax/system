@@ -73,6 +73,7 @@ readonly MID="${ROOT}/etc/machine-id"
 readonly PROBE="${ROOT}/proc/sys/agentrt/present"
 readonly PAYLOAD="${ROOT}/usr/sbin/airyctl"
 readonly MID_RE='^[0-9a-f]{32}$'
+SYSCTL_ERR=''
 
 MID_SRC=""
 LSM_SRC=""
@@ -125,8 +126,10 @@ ensure_mid()
 
 apply_sysctl()
 {
-    if ! "$SYSCTL" --system --quiet; then
-        printf '[首启] sysctl 参数应用失败\n' >&2
+    local out=''
+    if ! out=$("$SYSCTL" --system --quiet 2>&1); then
+        SYSCTL_ERR="${out##*$'\n'}"
+        printf '[首启] sysctl 参数应用失败: %s\n' "${SYSCTL_ERR:-no output}" >&2
         return 2
     fi
 }
@@ -188,7 +191,10 @@ mark_done()
 # 会把 1 记成 0，归因行里的 rc 就不是命令真实退出码。
 fail_step()
 {
-    ui_fail 首启判定 "step=$1 rc=$2"
+    local line="step=$1 rc=$2"
+
+    [ -n "${3:-}" ] && line="${line} err=$3"
+    ui_fail 首启判定 "${line}"
 }
 
 main()
@@ -201,7 +207,7 @@ main()
     fi
     ui_begin 首启判定
     ensure_mid || { rc=$?; fail_step machine-id "${rc}"; return "${rc}"; }
-    apply_sysctl || { rc=$?; fail_step sysctl "${rc}"; return "${rc}"; }
+    apply_sysctl || { rc=$?; fail_step sysctl "${rc}" "${SYSCTL_ERR// /_}"; return "${rc}"; }
     load_lsm || { rc=$?; fail_step lsm "${rc}"; return "${rc}"; }
     start_stack || { rc=$?; fail_step target "${rc}"; return "${rc}"; }
     mark_done || { fail_step mark 5; return 5; }

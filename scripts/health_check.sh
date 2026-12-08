@@ -83,6 +83,7 @@ readonly DAEMONS=(
 npass=0
 nfail=0
 nskip=0
+FAILED=''
 
 mark_pass() {
     printf '  [%s] %s: OK\n' "$1" "$2"
@@ -92,6 +93,9 @@ mark_pass() {
 mark_fail() {
     printf '  [%s] %s: FAIL (%s)\n' "$1" "$2" "$3" >&2
     nfail=$((nfail + 1))
+    local tag="${2// /_}"
+    [ -n "${4:-}" ] && tag="${tag}:${4// /_}"
+    FAILED="${FAILED:+${FAILED},}${tag}"
 }
 
 mark_skip() {
@@ -142,13 +146,16 @@ daemon_state() {
 }
 
 check_daemons() {
-    local name state down=0 absent=0 off=0
+    local name state down=0 absent=0 off=0 down_units=''
     for name in "${DAEMONS[@]}"; do
         state=$(daemon_state "agentrt-${name}.service")
         case $state in
             absent) absent=$((absent + 1)) ;;
             off) off=$((off + 1)) ;;
-            down) down=$((down + 1)) ;;
+            down)
+                down=$((down + 1))
+                down_units="${down_units}${down_units:+|}agentrt-${name}.service"
+                ;;
         esac
     done
     if ((down == 0 && absent == 0 && off == 0)); then
@@ -156,7 +163,7 @@ check_daemons() {
     elif ((down == 0)); then
         mark_skip 3 daemons "${absent} without payload, ${off} disabled"
     else
-        mark_fail 3 daemons "${down} down, ${absent} without payload, ${off} disabled"
+        mark_fail 3 daemons "${down} down, ${absent} without payload, ${off} disabled" "${down_units}"
     fi
 }
 
@@ -237,6 +244,7 @@ do_rollback() {
 
 report() {
     local facts="pass=${npass} fail=${nfail} skip=${nskip}"
+    [ -n "${FAILED}" ] && facts="${facts} failed=${FAILED}"
     if ((nfail > 0)); then
         ui_fail 自检与取证 "${facts}"
     else

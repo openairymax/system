@@ -30,6 +30,9 @@ MID = "0123456789abcdef0123456789abcdef"
 SYSCTL = """#!/usr/bin/env bash
 set -euo pipefail
 printf 'sysctl %s\\n' "$*" >>"${FAKE_LOG:?}"
+if [ -n "${FAKE_SYSCTL_ERR:-}" ]; then
+    printf '%s\\n' "${FAKE_SYSCTL_ERR}" >&2
+fi
 exit "${FAKE_SYSCTL_RC:-0}"
 """
 
@@ -205,10 +208,14 @@ class ExitCase(FirstbootCase):
         self.assertFalse(self.marker().exists())
 
     def test_sysctl_fail(self) -> None:
-        res = self.run_fb(FAKE_SYSCTL_RC="1")
+        res = self.run_fb(
+            FAKE_SYSCTL_RC="1",
+            FAKE_SYSCTL_ERR="sysctl: cannot stat /proc/sys/vm/airymax: No such file",
+        )
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertFalse(self.marker().exists())
         self.assertIn("FAIL step=sysctl rc=2", res.stdout)
+        self.assertIn("err=sysctl:_cannot_stat_/proc/sys/vm/airymax:_No_such_file", res.stdout)
 
     def test_lsm_absent(self) -> None:
         self.probe.unlink()
