@@ -118,6 +118,7 @@ class StageCase(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("FAIL", res.stdout)
         self.assertIn("rc=1", res.stdout)
+        self.assertIn("cmd=airy-power", res.stdout)
 
     def test_once(self) -> None:
         self.assertEqual(self.stage().returncode, 0)

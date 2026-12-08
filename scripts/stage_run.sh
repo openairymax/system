@@ -261,7 +261,7 @@ report()
 
 main()
 {
-    local out='' rc=0 id='' snap='' began='' spent=''
+    local out='' rc=0 id='' snap='' began='' spent='' cmd="${1##*/}"
 
     beat_on || return $?
     id="$(ui_id "${STAGE}")" || return $?
@@ -273,6 +273,9 @@ main()
     beat_off
 
     brief "${rc}" "${out}" "${spent}" "${snap}"
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then
+        LINE="${LINE:+${LINE} }cmd=${cmd}"
+    fi
     report "${rc}" "${LINE}"
 }
 
