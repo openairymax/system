@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # archive 单测
 #
@@ -22,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "services"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from airydeb import archive, err  # noqa: E402
+from airydeb import archive  # noqa: E402
+from airylib import err  # noqa: E402
 from deb_fixture import (  # noqa: E402
     Tree,
     hardlink,

@@ -1,0 +1,3 @@
+# system/tui/assets.ledger 由 ci/gates/release-005.sh --ledger 生成，不手改。
+# name	version	source	bytes	sha256
+ime-dict-source	1	crates/boot-ime/data/words.tsv	1130554	665e04e52b3e6a53bdd01eb3a1538df4bcfdd3c915486577f959fe14051bdf78

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 # ===========================================================================
 # stage_run.sh — 开机阶段的唯一运行器
 #
@@ -44,6 +45,15 @@
 # 上限而不是杀进程的手：运行器无权改变服务生命周期，越界与否由单元的
 # TimeoutStartSec 收尾，心跳只负责把「慢」与「死」分开。
 #
+# 没有卡的阶段也要能回答「卡了多久」：结论行在关键值之前带 ms=<毫秒>，是
+# 工具从开始执行到退出的实测耗时。开始与结束时间取自 bash 5 的 EPOCHREALTIME
+# （内建，不为每一阶段多起两个进程）；取不到时不写 ms=，也不写 0——「没有
+# 耗时这个事实」与「耗时是 0 毫秒」在验收现场是两件事。
+#
+# ms= 不进结论指纹：它是每一轮都变的读数，进指纹等于让抑制永不命中，timer
+# 每 60 秒重跑的三个单元又会把同一条结论刷满 journal。指纹仍只取分档与
+# 关键值，ms 在打印前才拼上。
+#
 # 关键值只取工具给出的事实，缺项就不出现：不补默认值，因为「没有这个
 # 事实」与「事实是 0」在验收现场是两件不同的事；键的顺序由参数决定，
 # 因此工具内部字段顺序变化不会让阶段行的列漂移。
@@ -69,6 +79,11 @@ readonly USAGE='用法: stage_run.sh <阶段名> <宽限码> <取值键> <命令
 readonly BEAT="${AIRY_STAGE_BEAT:-30}"
 readonly LIMIT="${AIRY_STAGE_LIMIT:-60}"
 readonly REPEAT="${AIRY_STAGE_REPEAT:-1800}"
+
+# 心跳进程号与判据行必须走全局：前者要与 kill/wait 同处一个 shell，后者
+# 要与正文分开走两个通道，两者都经不起命令替换。
+TICK=''
+LINE=''
 
 # 首行是工具对外的结论行，键值以空格分隔。只认识参数里登记的键，其它
 # 字段一律丢弃：工具的调试字段变化不该改变阶段行的形状。
@@ -150,6 +165,23 @@ mark() {
     printf '%s\n' "$2" >"${f}" 2>/dev/null || :
 }
 
+# 微秒时间戳。bash 5 的 EPOCHREALTIME 是内建，取它不为每一阶段多起两个进程；
+# 取不到时返回空串，调用方据此让这一行不带 ms=，而不是崩在算术里或写一个
+# 假的 0。
+stamp() {
+    printf '%s' "${EPOCHREALTIME:-}"
+}
+
+# 毫秒差。非 C locale 下 EPOCHREALTIME 的小数点可能是逗号，两种分隔符都去掉
+# 再按整数相减，结果仍是微秒，最后除 1000 得毫秒（先减后除，避免各自取整
+# 丢掉不足 1 毫秒的进位）。任一端缺失就不给结论。
+elapsed() {
+    local began="$1" now="${EPOCHREALTIME:-}"
+
+    [ -n "${began}" ] && [ -n "${now}" ] || return 0
+    printf '%s' $(((${now//[.,]/} - ${began//[.,]/}) / 1000))
+}
+
 # 心跳：每 BEAT 秒一行 used/limit。sleep 的 stdout 必须丢掉——它比子壳活得
 # 久，若继承调用方的管道，管道的 EOF 要等到 BEAT 秒之后，把测试与采集器
 # 一起挂住。正常阶段的耗时远小于 BEAT，开机日志里通常一行心跳都没有。
@@ -162,57 +194,89 @@ beat() {
     done
 }
 
-main() {
-    local out= rc=0 due=0 line ticker='' vrf='' id='' snap=''
+# 开跑之前先落阶段行再挂心跳。ui_due 的三种答复各有去处：0 要落结论并
+# 心跳，1 是 timer 重跑的静默档，其余是它自己的拒绝码（阶段名不在表内）。
+beat_on()
+{
+    local due=0
 
     ui_due "${STAGE}" || due=$?
     case "${due}" in
     0)
         ui_begin "${STAGE}"
         beat &
-        ticker=$!
+        TICK=$!
         ;;
     1) : ;;
     *) return "${due}" ;;
     esac
+    return 0
+}
 
-    id="$(ui_id "${STAGE}")" || return $?
-    snap="$(ui_state)/${id}.snap"
+# 收心跳。kill 与 wait 都要留在同一个 shell 里：wait 单独用会一直挂到
+# BEAT 秒之后，把本该立刻出结论的阶段拖成慢阶段。
+beat_off()
+{
+    [ -n "${TICK}" ] || return 0
+    kill "${TICK}" 2>/dev/null || :
+    wait "${TICK}" 2>/dev/null || :
+    TICK=''
+}
 
-    out=$("$@") || rc=$?
+# 判据行与快照去重。指纹只取分档与关键值，ms= 在指纹定下来之后才拼上；
+# 顺序反了每轮都会得到新指纹，抑制永不命中。
+brief()
+{
+    local rc="$1" out="$2" spent="$3" snap="$4" vrf
 
-    if [ -n "${ticker}" ]; then
-        kill "${ticker}" 2>/dev/null || :
-        wait "${ticker}" 2>/dev/null || :
+    LINE=$(facts "${out%%$'\n'*}" "${KEYS}")
+    vrf="$(band "${rc}")|${LINE}"
+    # 指纹已定，此后才拼 ms=：它每轮都变，进了指纹抑制就永不命中。
+    if [ -n "${spent}" ]; then
+        LINE="ms=${spent}${LINE:+ ${LINE}}"
     fi
-
-    line=$(facts "${out%%$'\n'*}" "${KEYS}")
-    vrf="$(band "${rc}")|${line}"
     if [ -n "${out}" ] && keep "${snap}" "${vrf}"; then
         printf '%s\n' "${out}"
         mark "${snap}" "${vrf}"
     fi
+}
 
-    # 闸在命令之后：先占标记再执行，命令中途崩掉时标记已被消耗，这条
-    # 结论就再也不会出现。阶段名已由 ui_due 校验，这里只剩「本次开机
-    # 已出过结论」一种拒绝。
+# 出结论行。闸在命令之后：先占标记再执行，命令中途崩掉时标记已被消耗，
+# 这条结论就再也不会出现。阶段名已由 ui_due 校验，这里只剩「本次开机
+# 已出过结论」一种拒绝。
+report()
+{
+    local rc="$1" line="$2"
+
     ui_gate "${STAGE}" || return "${rc}"
-
     if [ "${rc}" -eq 0 ]; then
-        if [ -n "${line}" ]; then
-            ui_ok "${STAGE}" "${line}"
-        else
-            ui_ok "${STAGE}"
-        fi
+        if [ -n "${line}" ]; then ui_ok "${STAGE}" "${line}"
+        else ui_ok "${STAGE}"; fi
         return 0
     fi
-
-    if [ -n "${line}" ]; then
-        emit "${rc}" "${line}"
-    else
-        emit "${rc}"
-    fi
+    if [ -n "${line}" ]; then emit "${rc}" "${line}"
+    else emit "${rc}"; fi
     return "${rc}"
+}
+
+main()
+{
+    local out='' rc=0 id='' snap='' began='' spent='' cmd="${1##*/}"
+
+    beat_on || return $?
+    id="$(ui_id "${STAGE}")" || return $?
+    snap="$(ui_state)/${id}.snap"
+
+    began="$(stamp)"
+    out=$("$@") || rc=$?
+    spent="$(elapsed "${began}")"
+    beat_off
+
+    brief "${rc}" "${out}" "${spent}" "${snap}"
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then
+        LINE="${LINE:+${LINE} }cmd=${cmd}"
+    fi
+    report "${rc}" "${LINE}"
 }
 
 if [ "$#" -lt 4 ]; then

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 模型资产通道
 #
@@ -12,7 +13,10 @@
 # 中断状态判成失败，不会让它冒充就绪。
 #
 # 落位权限固定为可读：安装通常以 root 执行，服务以 airy 运行；若沿用
-# 0600 之类由 umask 决定的权限，服务会因读不到权重而失败。
+# 0600 之类由 umask 决定的权限，服务会因读不到权重而失败；权限位不同也重写，
+# 旧副本以只读位落下时重跑即可自愈。引擎不在此落位：可执行文件放在系统路径，
+# 由系统包或运营方安装——SELinux 强制模式下 /var/lib 带 var_lib_t，init 域
+# 无权执行其中的文件，引擎若随资产落在这里，静态检查全过、一启动就 203。
 
 """AirymaxOS local model asset channel (K-21-01).
 
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -58,7 +63,7 @@ def apply(source: str | Path,
     verify.check(src, entry)
     home = paths.ensure(root)
     copied = sum(_sync(src, home, asset) for asset in entry.assets)
-    _file(paths.manifest(src), paths.manifest(home))
+    _file(paths.manifest(src), paths.manifest(home), FILE_MODE)
     verify.check(home, entry)
     return entry, copied
 
@@ -68,7 +73,7 @@ def _sync(src: Path, home: Path, asset: model.Asset) -> bool:
     target = home / asset.path
     if _same(target, asset):
         return False
-    _file(src / asset.path, target)
+    _file(src / asset.path, target, FILE_MODE)
     return True
 
 
@@ -79,14 +84,17 @@ def _same(path: Path, asset: model.Asset) -> bool:
     链接在摘要碰巧相同时被保留下来。
     """
     try:
-        if path.is_symlink() or path.stat().st_size != asset.size:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if info.st_size != asset.size or stat.S_IMODE(info.st_mode) != FILE_MODE:
             return False
         return verify.digest(path) == asset.sha256
     except OSError:
         return False
 
 
-def _file(origin: Path, target: Path) -> None:
+def _file(origin: Path, target: Path, mode: int) -> None:
     """以临时文件原子落位，避免目标出现半截内容。"""
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
@@ -96,7 +104,7 @@ def _file(origin: Path, target: Path) -> None:
             shutil.copyfileobj(source, sink, verify.CHUNK)
             sink.flush()
             os.fsync(sink.fileno())
-        os.chmod(temp, FILE_MODE)
+        os.chmod(temp, mode)
         os.replace(temp, target)
     except BaseException:
         os.unlink(temp)

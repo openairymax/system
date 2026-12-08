@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 模型资产通道测试
 #
@@ -62,6 +63,14 @@ class Case(unittest.TestCase):
     def write(self, payload: dict) -> None:
         text = json.dumps(payload)
         (self.src / "manifest.json").write_text(text, encoding="utf-8")
+
+    def test_asset_mode_is_repaired(self) -> None:
+        channel.apply(self.src, self.home)
+        (self.home / ASSET).chmod(0o600)
+        _, copied = channel.apply(self.src, self.home)
+        self.assertEqual(copied, 1)
+        self.assertEqual((self.home / ASSET).stat().st_mode & 0o777,
+                         channel.FILE_MODE)
 
     def test_install_copies_nested_asset(self) -> None:
         entry, copied = channel.apply(self.src, self.home)

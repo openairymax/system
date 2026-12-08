@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # 系统完整性清点
 #
@@ -70,8 +71,10 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 __all__ = [
     "Budget", "DMI_REL", "DMI_ROOT", "Err", "MANIFEST", "OWNED_PREFIXES",
@@ -254,6 +257,15 @@ class Survey:
         }
 
 
+_T = TypeVar("_T")
+
+
+def _read(text: str | None, parse: Callable[[str], tuple[_T, ...]]
+          ) -> tuple[_T, ...]:
+    """来源读不到时按空处理；读得到就交给解析函数。"""
+    return () if text is None else parse(text)
+
+
 def collect(units_text: str | None, journal_text: str | None,
             rpm_text: str | None, manifest_text: str | None,
             budget: Budget = Budget(),
@@ -266,10 +278,10 @@ def collect(units_text: str | None, journal_text: str | None,
     （285H 实测）。真实失败单元仍由上报路径独立列出。
     """
     skip = frozenset(exclude)
-    units = () if units_text is None else failed_units(units_text)
-    errors = () if journal_text is None else journal_errs(journal_text)
-    have = () if rpm_text is None else installed(rpm_text)
-    want = () if manifest_text is None else declared(manifest_text)
+    units = _read(units_text, failed_units)
+    errors = _read(journal_text, journal_errs)
+    have = _read(rpm_text, installed)
+    want = _read(manifest_text, declared)
     missing, extra = diff(want, have)
     return Survey(
         units=tuple(name for name in units if name not in skip),
@@ -324,6 +336,25 @@ def _err(line: str) -> Err | None:
     return Err(text, known=False) if text else None
 
 
+def _msg(rec: dict[str, object]) -> str:
+    """MESSAGE 正文：journald 会把非 UTF-8 字节存成整数数组。"""
+    msg = rec.get("MESSAGE", "")
+    if isinstance(msg, list):
+        msg = bytes(msg).decode("utf-8", "replace")
+    return _norm(str(msg))
+
+
+def _unit(rec: dict[str, object], ident: str) -> str:
+    """归属单元：UNIT 优先，其次 _SYSTEMD_*，最后退回标识符。"""
+    return str(rec.get("UNIT") or rec.get("_SYSTEMD_UNIT")
+               or rec.get("_SYSTEMD_USER_UNIT") or ident)
+
+
+def _kernel(rec: dict[str, object], ident: str) -> bool:
+    """这行是否内核转发：_TRANSPORT 与 SYSLOG_IDENTIFIER 任一为证。"""
+    return rec.get("_TRANSPORT") == "kernel" or ident == "kernel"
+
+
 def _json(body: str) -> Err | None:
     try:
         rec = json.loads(body)
@@ -331,19 +362,15 @@ def _json(body: str) -> Err | None:
         return None
     if not isinstance(rec, dict):
         return None
-    msg = rec.get("MESSAGE", "")
-    if isinstance(msg, list):
-        msg = bytes(msg).decode("utf-8", "replace")
-    text = _norm(str(msg))
+    text = _msg(rec)
     if not text:
         return None
     ident = str(rec.get("SYSLOG_IDENTIFIER") or "")
-    raw = str(rec.get("UNIT") or rec.get("_SYSTEMD_UNIT")
-              or rec.get("_SYSTEMD_USER_UNIT") or ident)
-    kern = rec.get("_TRANSPORT") == "kernel" or ident == "kernel"
+    raw = _unit(rec, ident)
     owned = _own(raw, ident) or bool(_CRASH.search(text))
     return Err(text, _canon(raw), owned,
-               platform=bool(kern and _PLATFORM.match(text)))
+               platform=bool(_kernel(rec, ident)
+                             and _PLATFORM.match(text)))
 
 
 def _canon(unit: str) -> str:
@@ -387,6 +414,19 @@ def diff(declared_names: tuple[str, ...],
 # 预算与机器身份 ---------------------------------------------------------------
 
 
+def _budget_slot(word: str, rest: list[str], fp: str) -> int | None:
+    """条目落哪一层：0 平台、1 基底，-1 合法但不计数，None 认不出。
+
+    平台条目带机器指纹，指纹不符不是错误，只是这台机器不该继承那份额度；
+    字段不足三条的条目与认不出的层记作 None，由调用方整组作废。
+    """
+    if len(rest) < 3:
+        return None
+    if word == "platform":
+        return 0 if rest[0] == fp else -1
+    return 1 if word == "base" else None
+
+
 def parse_budget(text: str, fp: str) -> dict[str, Budget]:
     """把 `err-budget` 解析成 {机器类别: 该组预算}。
 
@@ -415,13 +455,11 @@ def parse_budget(text: str, fp: str) -> dict[str, Budget]:
             continue
         if not cur or cur in bad:
             continue
-        if word == "platform" and len(rest) >= 3:
-            if rest[0] == fp:
-                groups[cur][0] += 1
-        elif word == "base" and len(rest) >= 3:
-            groups[cur][1] += 1
-        else:
+        slot = _budget_slot(word, rest, fp)
+        if slot is None:
             bad.add(cur)
+        elif slot >= 0:
+            groups[cur][slot] += 1
     return {cls: Budget(cls, plat, base, cls not in bad)
             for cls, (plat, base) in groups.items()}
 

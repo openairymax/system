@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 发行通道取件
 #
@@ -23,7 +24,7 @@ import urllib.parse
 import urllib.request
 
 from .feed import Untrusted, load_manifest
-from .model import FEED_URL, NOTES_HOSTS, Manifest
+from .model import FEED_URL, RELEASE_HOSTS, Manifest
 
 __all__ = ["Fetch", "NoFeed", "Unreachable", "fetch_manifest"]
 
@@ -79,7 +80,7 @@ def _check(url: str) -> None:
         raise Fetch(f"feed: scheme {parts.scheme!r} not allowed")
     if parts.username is not None or parts.password is not None:
         raise Fetch("feed: credentials in URL not allowed")
-    if parts.hostname not in NOTES_HOSTS:
+    if parts.hostname not in RELEASE_HOSTS:
         raise Fetch(f"feed: host {parts.hostname!r} not allowed")
 
 

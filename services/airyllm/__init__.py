@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 大模型运行环境服务包
 #
@@ -31,22 +32,6 @@ from .model import (
     State,
     Status,
 )
+from .model import __all__ as _contract
 
-__all__ = [
-    "ASSET_FIELDS",
-    "MANIFEST_FIELDS",
-    "MANIFEST_FILE",
-    "MODELS",
-    "REASON_SEP",
-    "ROOT",
-    "RUNTIME_FIELDS",
-    "SCHEMA_VERSION",
-    "STATUS_FILE",
-    "Asset",
-    "Backend",
-    "Manifest",
-    "Reason",
-    "Runtime",
-    "State",
-    "Status",
-]
+__all__ = list(_contract)

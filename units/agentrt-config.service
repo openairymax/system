@@ -1,9 +1,8 @@
 [Unit]
 Description=AirymaxOS Unified Configuration Subsystem (A-UCS)
 Documentation=man:config_d(8)
-After=agentrt-vfs.service agentrt-firstboot.service
-Requires=agentrt-firstboot.service
-Wants=agentrt-vfs.service
+After=systemd-journald.service agentrt-firstboot.service
+Requires=systemd-journald.service agentrt-firstboot.service
 PartOf=agentrt.target
 OnFailure=airy-incident@%n.service
 # StartLimit* belongs to [Unit]; StartLimitIntervalSec in [Service] is
@@ -12,17 +11,24 @@ StartLimitBurst=3
 StartLimitIntervalSec=300
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/config_d --load --config=/etc/agentrt/airy.conf
-ExecReload=/usr/sbin/config_d --reload
-ExecStop=/bin/true
-Restart=on-failure
-RestartSec=5s
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/sbin/config_d --root /etc/agentrt
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1s
+WatchdogSec=30s
+TimeoutStartSec=30
+TimeoutStopSec=15
+KillMode=mixed
+KillSignal=SIGTERM
+SendSIGKILL=yes
 
-User=airy
-Group=airy
-SupplementaryGroups=airy-config
+# 共享参数需下发到 kernel.airy.*，写 /proc/sys 要求 DAC 与 sysctl 权限；
+# 以 root 运行但能力集收窄到最小必要两项，其余一律丢弃。
+User=root
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_ADMIN
+AmbientCapabilities=
 
 MemoryMax=256M
 MemoryHigh=200M
@@ -33,10 +39,8 @@ LimitNOFILE=65536
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/etc/agentrt /var/lib/agentrt/config
+PrivateDevices=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
 
 IOSchedulingClass=best-effort
 IOSchedulingPriority=4

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 模型离线自检测试
 #
@@ -84,6 +85,19 @@ class Case(unittest.TestCase):
 
     def bad(self, got: selftest.Report) -> list[str]:
         return [row.name for row in got.rows if not row.ok]
+
+
+class LoaderTest(Case):
+    """冒烟把引擎目录前置到加载路径，随行库不依赖全局配置。"""
+
+    def test_smoke_gets_engine_dir(self) -> None:
+        self.engine.write_text(
+            "#!/bin/sh\n"
+            f"case \"$LD_LIBRARY_PATH\" in\n"
+            f"  {self.engine.parent}*) echo '{BANNER}' ;;\n"
+            "esac\n", encoding="utf-8")
+        got = self.rows(frozenset({model.Backend.CUDA}))
+        self.assertIs(got.status.state, model.State.READY)
 
 
 class VerdictTest(Case):
@@ -179,6 +193,25 @@ class RenderTest(Case):
         row = self.rows().rows[1]
         self.assertTrue(report.check_line(row)
                         .startswith("manifest=fail reason=no-manifest"))
+
+
+class BannerTest(Case):
+    """冒烟结论取版本横幅，不取动态链接器的装配警告。"""
+
+    def smoke(self) -> str:
+        return self.rows().rows[4].detail
+
+    def test_loader_warning_skipped(self) -> None:
+        self.engine.write_text(
+            "#!/bin/sh\n"
+            "echo 'llama-server: libcurl.so.4: no version information' >&2\n"
+            f"echo '{BANNER}' >&2\n",
+            encoding="utf-8")
+        self.assertEqual(self.smoke(), BANNER)
+
+    def test_silent_engine(self) -> None:
+        self.engine.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.assertEqual(self.smoke(), "exit 0")
 
 
 class CliTest(Case):

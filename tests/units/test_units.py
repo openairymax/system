@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS systemd 单元契约回归测试
 #
@@ -183,7 +184,7 @@ class ServiceCase(UnitsCase):
         self.assert_bad("AmbientCapabilities")
 
     def test_cfg_type(self) -> None:
-        self.edit("agentrt-config.service", "Type=oneshot", "Type=notify")
+        self.edit("agentrt-config.service", "Type=notify", "Type=oneshot")
         self.assert_bad("Type")
 
     def test_wantedby(self) -> None:
@@ -207,6 +208,29 @@ class ServiceCase(UnitsCase):
             "RestartSec=2s\nStartLimitBurst=3\nStartLimitIntervalSec=300\n",
         )
         self.assert_bad("unexpected directive [Service] StartLimitBurst")
+
+
+class OneshotTimeoutCase(UnitsCase):
+    """oneshot 不得以缺省 infinity 超时进入启动事务。
+
+    与 285H 上 plymouth-read-write 无界阻塞 sysinit.target 同类：超时缺失
+    时 ExecStart 一阻塞，启动事务就无界等待，屏幕停在最后一行。契约要求
+    每个 oneshot 显式声明正整数秒的 TimeoutStartSec。
+    """
+
+    def test_missing(self) -> None:
+        self.edit(DISK_MOUNT, "TimeoutStartSec=120\n", "")
+        self.assert_bad("needs a finite TimeoutStartSec")
+
+    def test_infinity(self) -> None:
+        self.edit(
+            DISK_MOUNT, "TimeoutStartSec=120", "TimeoutStartSec=infinity"
+        )
+        self.assert_bad("needs a finite TimeoutStartSec")
+
+    def test_zero(self) -> None:
+        self.edit(DISK_MOUNT, "TimeoutStartSec=120", "TimeoutStartSec=0")
+        self.assert_bad("needs a finite TimeoutStartSec")
 
 
 class DepsCase(UnitsCase):
@@ -270,7 +294,12 @@ class HealthCase(UnitsCase):
         self.assert_bad("After")
 
     def test_hc_wants(self) -> None:
-        self.edit(HEALTH, "Wants=agentrt.target", "Requires=agentrt.target")
+        """自检只观察，任一 Wants/Requires 都会把整栈拉进启动事务。"""
+        self.edit(
+            HEALTH,
+            "After=agentrt.target\n",
+            "After=agentrt.target\nWants=agentrt.target\n",
+        )
         self.assert_bad("unexpected directive")
 
     def test_hc_exec(self) -> None:
@@ -356,8 +385,8 @@ class LlmCase(UnitsCase):
         self.assert_bad("Restart")
 
     def test_llm_state_mode(self) -> None:
-        """运行根同时放模型资产，组外用户不应可读。"""
-        self.edit(LLM, "StateDirectoryMode=0750", "StateDirectoryMode=0755")
+        """运行根同时供桌面面板读取，收成 0750 会让状态恒报 absent。"""
+        self.edit(LLM, "StateDirectoryMode=0755", "StateDirectoryMode=0750")
         self.assert_bad("StateDirectoryMode")
 
     def test_llm_devices(self) -> None:
@@ -394,6 +423,52 @@ class LlmCase(UnitsCase):
         """准入拒绝与资产缺失是确定结论，不能被重启策略反复放大。"""
         self.edit(LLM, "RestartPreventExitStatus=75 78\n", "")
         self.assert_bad("RestartPreventExitStatus")
+
+
+class TmpfilesCase(UnitsCase):
+    """运行根的属主与权限契约。
+
+    目录的创建时序有三条：root 手工安装、服务首次启动、桌面会话读面板。
+    只有一条声明式条目能让三者收敛到同一结果，因此条目内容逐字段受判。
+    """
+
+    CONF = "airymax-llm.conf"
+    ENTRY = "d /var/lib/airy-llm 0755 airy airy -"
+
+    def test_entry_mode(self) -> None:
+        """收成 0750 时非特权会话读不到清单，面板恒报 absent。"""
+        self.edit(
+            self.CONF,
+            self.ENTRY,
+            "d /var/lib/airy-llm 0750 airy airy -",
+        )
+        self.assert_bad("missing entry")
+
+    def test_entry_owner(self) -> None:
+        """属主不是服务账户时 serve 落不下状态文件。"""
+        self.edit(
+            self.CONF,
+            self.ENTRY,
+            "d /var/lib/airy-llm 0755 root airy -",
+        )
+        self.assert_bad("missing entry")
+
+    def test_entry_extra(self) -> None:
+        """条目必须唯一，第二行会与第一条互相覆盖。"""
+        self.edit(
+            self.CONF,
+            self.ENTRY,
+            f"{self.ENTRY}\nf /var/lib/airy-llm/status.json 0644 airy airy -",
+        )
+        self.assert_bad("unexpected entry")
+
+    def test_missing(self) -> None:
+        (self.root / self.CONF).unlink()
+        self.assert_bad(f"missing tmpfiles {self.CONF}")
+
+    def test_file_mode(self) -> None:
+        (self.root / self.CONF).chmod(0o600)
+        self.assert_bad("mode must be 0644")
 
 
 class SliceCase(UnitsCase):
@@ -590,6 +665,77 @@ class TimerCase(UnitsCase):
             "Unit=agentrt.target\nPersistent=true",
         )
         self.assert_bad("unexpected directive [Timer] Unit")
+
+
+class PayloadCase(UnitsCase):
+    """首启的载荷门控：缺载荷时不能拉起整栈。"""
+
+    def script(self) -> Path:
+        path = Path(self.tmp.name) / "firstboot.sh"
+        shutil.copy2(ROOT / "scripts" / "firstboot.sh", path)
+        return path
+
+    def test_payload_gate(self) -> None:
+        """门控被删后，缺载荷的机器会重演一屏 216/GROUP。"""
+        path = self.script()
+        text = path.read_text(encoding="utf-8")
+        gate = (
+            '    if [ ! -x "$PAYLOAD" ]; then\n'
+            '        STACK_SRC="absent"\n'
+            "        return 0\n"
+            "    fi\n"
+        )
+        self.assertIn(gate, text)
+        path.write_text(text.replace(gate, "", 1), encoding="utf-8")
+        errs = units_lint.check_firstboot(path)
+        self.assertTrue(any("PAYLOAD" in err for err in errs), errs)
+
+    def test_payload_decl(self) -> None:
+        """判据与失败模板同路径，声明被删即违约。"""
+        path = self.script()
+        text = path.read_text(encoding="utf-8")
+        decl = 'readonly PAYLOAD="${ROOT}/usr/sbin/airyctl"\n'
+        self.assertIn(decl, text)
+        path.write_text(text.replace(decl, "", 1), encoding="utf-8")
+        errs = units_lint.check_firstboot(path)
+        self.assertTrue(any("declare" in err for err in errs), errs)
+
+
+class GroupCase(UnitsCase):
+    """%pre 建组清单与单元契约一致。"""
+
+    def spec(self) -> Path:
+        path = Path(self.tmp.name) / "airymaxos-system.spec"
+        shutil.copy2(units_lint.SPEC, path)
+        return path
+
+    def test_group_missing(self) -> None:
+        """漏一个组就是装机后一个单元 216/GROUP。"""
+        path = self.spec()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(" airy-vfs \\\n", text)
+        path.write_text(
+            text.replace(" airy-vfs \\\n", "\n", 1), encoding="utf-8"
+        )
+        self.assertEqual(
+            units_lint.check_groups(path),
+            [f"{path.name}: %pre must create group airy-vfs"],
+        )
+
+    def test_group_loop(self) -> None:
+        """逐个 getent 的写法覆盖不到新组，必须保留循环。"""
+        path = self.spec()
+        text = path.read_text(encoding="utf-8")
+        start = text.index("for grp in ")
+        end = text.index("done\n", start) + len("done\n")
+        path.write_text(
+            text[:start]
+            + "getent group airy >/dev/null || exit 1\n"
+            + text[end:],
+            encoding="utf-8",
+        )
+        errs = units_lint.check_groups(path)
+        self.assertTrue(any("in a loop" in err for err in errs), errs)
 
 
 if __name__ == "__main__":

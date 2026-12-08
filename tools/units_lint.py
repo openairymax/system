@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS systemd 单元契约校验器
 #
@@ -33,9 +34,12 @@ __all__ = [
     "TARGETS",
     "TEMPLATES",
     "TIMERS",
+    "TMPFILES",
     "UNITS",
     "check_dir",
     "check_file",
+    "check_firstboot",
+    "check_groups",
     "check_script",
     "main",
 ]
@@ -45,14 +49,24 @@ LOG = logging.getLogger("units_lint")
 ROOT = Path(__file__).resolve().parent.parent
 UNIT_DIR = ROOT / "units"
 SHEBANG = "#!/usr/bin/env bash"
+SPEC = ROOT.parent / "distro" / "specs" / "airymaxos-system.spec"
+
+# agentrt 载荷的在位判据。0.0.4 只交付单元与运行时脚本，12 个
+# /usr/sbin/*_d 与 airyctl 随 0.1.x 的 airymaxos-services 交付；失败模板的
+# ConditionPathExists 与首启脚本的启动门控必须用同一个路径，两处各写一份
+# 判据时，一边改了另一边不动，症状是「缺载荷时仍然拉整栈」。
+PAYLOAD = "/usr/sbin/airyctl"
 
 SYSTEM_UNITS = frozenset({
+    "dbus.service",
     "display-manager.service",
+    "getty@tty1.service",
     "graphical.target",
     "local-fs.target",
     "multi-user.target",
     "NetworkManager.service",
     "network-online.target",
+    "rescue.target",
     "rtkit-daemon.service",
     "slices.target",
     "sysinit.target",
@@ -94,6 +108,7 @@ class Service:
     io_class: str = "best-effort"
     io_prio: str = "3"
     exec_start: str = ""
+    conf: str = ""
     omit: tuple[tuple[str, str], ...] = ()
     extra: tuple[tuple[str, str, str], ...] = ()
 
@@ -176,6 +191,7 @@ SERVICES: dict[str, Service] = {
     ),
     "agentrt-macro-superv.service": Service(
         daemon="macro",
+        conf="macro-superv",
         after="systemd-journald.service agentrt-sched.service",
         requires="systemd-journald.service agentrt-sched.service",
         wants="agentrt-gateway.service",
@@ -194,6 +210,8 @@ SERVICES: dict[str, Service] = {
         extra=(
             ("Service", "LimitNPROC", "512"),
             ("Service", "PrivateDevices", "yes"),
+            ("Service", "DeviceAllow", "/dev/airy_superv rw"),
+            ("Service", "BindReadOnlyPaths", "/dev/airy_superv"),
             ("Service", "KillSignal", "SIGTERM"),
             ("Service", "SendSIGKILL", "yes"),
         ),
@@ -320,33 +338,35 @@ SERVICES: dict[str, Service] = {
     ),
     "agentrt-config.service": Service(
         daemon="config",
-        after="agentrt-vfs.service",
-        wants="agentrt-vfs.service",
-        restart="on-failure",
-        restart_sec="5s",
+        after="systemd-journald.service",
+        wants="",
+        requires="systemd-journald.service",
+        restart="always",
+        restart_sec="1s",
         burst="3",
         mem_max="256M",
         mem_high="200M",
         cpu="50%",
         tasks="128",
-        groups="airy-config",
-        rw="/etc/agentrt /var/lib/agentrt/config",
+        groups="",
         io_prio="4",
-        exec_start=(
-            "/usr/sbin/config_d --load --config=/etc/agentrt/airy.conf"
-        ),
+        exec_start="/usr/sbin/config_d --root /etc/agentrt",
         omit=(
-            ("Service", "NotifyAccess"),
-            ("Service", "WatchdogSec"),
-            ("Service", "TimeoutStartSec"),
-            ("Service", "TimeoutStopSec"),
-            ("Service", "KillMode"),
+            ("Service", "Group"),
+            ("Service", "SupplementaryGroups"),
         ),
         extra=(
-            ("Service", "Type", "oneshot"),
-            ("Service", "RemainAfterExit", "yes"),
-            ("Service", "ExecStop", "/bin/true"),
-            ("Service", "ExecReload", "/usr/sbin/config_d --reload"),
+            # 唯一需要写 /proc/sys 的守护：能力集只保留 DAC 与 sysctl 两项，
+            # 账户必须是 root（配置根与内核参数都不对非特权账户开放）。
+            ("Service", "User", "root"),
+            (
+                "Service",
+                "CapabilityBoundingSet",
+                "CAP_DAC_OVERRIDE CAP_SYS_ADMIN",
+            ),
+            ("Service", "PrivateDevices", "yes"),
+            ("Service", "KillSignal", "SIGTERM"),
+            ("Service", "SendSIGKILL", "yes"),
         ),
     ),
 }
@@ -380,8 +400,10 @@ TEMPLATES: dict[str, tuple[tuple[str, str, str], ...]] = {
     "airy-incident@.service": (
         ("Unit", "Description", "Handle failure of %i"),
         ("Unit", "After", "%i"),
-        ("Unit", "ConditionPathExists", "/usr/sbin/airyctl"),
+        ("Unit", "ConditionPathExists", PAYLOAD),
         ("Service", "Type", "oneshot"),
+        ("Service", "TimeoutStartSec", "20"),
+        ("Service", "TimeoutStopSec", "10"),
         (
             "Service",
             "ExecStart",
@@ -391,13 +413,25 @@ TEMPLATES: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("Service", "User", "airy"),
         ("Service", "Group", "airy"),
     ),
+    # 切换实例只做一次状态落盘与回拉，重复执行是幂等的；不给 Restart：
+    # 失败时保留现场由调用方决定下一步，自动重试只会把会话状态写乱。
+    "airy-session-switch@.service": (
+        ("Unit", "Description", "AirymaxOS session switch to %i"),
+        ("Unit", "After", "dbus.service"),
+        ("Service", "Type", "oneshot"),
+        (
+            "Service",
+            "ExecStart",
+            "/usr/bin/airy-session-mode --switch %i",
+        ),
+        ("Service", "TimeoutStartSec", "300"),
+    ),
 }
 
 HEALTH = "agentrt-health-check.service"
 
 HEALTH_PAIRS: dict[tuple[str, str], str] = {
     ("Unit", "After"): "agentrt.target",
-    ("Unit", "Wants"): "agentrt.target",
     ("Service", "Type"): "oneshot",
     (
         "Service",
@@ -464,6 +498,10 @@ BOOT_WATCH = "airy-boot-watch.service"
 # 被 plymouth-read-write 卡死，本单元 journal 为空）。stdout 只进 journal，
 # console 与串口由脚本按设备实际归属自己写，交给 systemd 复制一遍会在
 # /dev/console 归串口的机器上重复。
+# TimeoutStartSec 取 660：脚本自身以 AIRY_WATCH_MAX（600 秒）封顶，之后还有
+# 两段各限时 5 秒的取证；小于上限会让 systemd 在结论写出前收走看门狗，超时
+# 本身又变成一条失败单元（0.0.5 验收镜像三条腿的 T23 即此形态）。上限取 600
+# 是因为 aarch64 TCG 的图形目标 407 秒才达成。
 BOOT_WATCH_PAIRS: dict[tuple[str, str], str] = {
     ("Unit", "DefaultDependencies"): "no",
     ("Unit", "After"): "systemd-journald.socket",
@@ -472,7 +510,7 @@ BOOT_WATCH_PAIRS: dict[tuple[str, str], str] = {
         "Service",
         "ExecStart",
     ): "/usr/lib/airymaxos/scripts/boot_watch.sh",
-    ("Service", "TimeoutStartSec"): "120",
+    ("Service", "TimeoutStartSec"): "660",
     ("Service", "StandardOutput"): "journal",
     ("Service", "StandardError"): "journal",
 }
@@ -654,6 +692,65 @@ POWER_PAIRS: dict[tuple[str, str], str] = {
 
 COEXIST = "airy-rt-coexist.service"
 
+ALERT = "airy-alert.service"
+
+# 告警聚合是运维面唯一的告警写者：socket 收事件、判重抑制、落状态与归档，
+# 再由 journal 与 sd_notify 分发给读者。它不重启别的单元，因此 OnFailure
+# 只交 incident；Restart=on-failure 保证崩溃后状态文件仍可续读。
+# Type=notify + WatchdogSec：主循环每秒 tick，每 10 秒喂狗，卡在 select 或
+# 归档 I/O 上都会被 systemd 发现。RuntimeDirectory/StateDirectory 让
+# ProtectSystem=strict 下的两个写点由 systemd 建好并授权，避免服务账户
+# 自己 mkdir 时踩只读根。RestrictAddressFamilies 只留 AF_UNIX：告警面
+# 不外联，出口由 gateway_d 负责。
+ALERT_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "Description"): "AirymaxOS Alert Aggregator",
+    ("Unit", "Documentation"):
+        "https://docs.agentrt.local/100-operations/04-alerting",
+    ("Unit", "After"): "agentrt-logger.service",
+    ("Unit", "Wants"): "agentrt-logger.service",
+    ("Unit", "OnFailure"): "airy-incident@%n.service",
+    ("Unit", "StartLimitBurst"): "5",
+    ("Unit", "StartLimitIntervalSec"): "300",
+    ("Service", "Type"): "notify",
+    ("Service", "NotifyAccess"): "main",
+    ("Service", "ExecStart"): "/usr/bin/airy-alertd",
+    ("Service", "ExecReload"): "/bin/kill -HUP $MAINPID",
+    ("Service", "Restart"): "on-failure",
+    ("Service", "RestartSec"): "2s",
+    ("Service", "WatchdogSec"): "30s",
+    ("Service", "TimeoutStartSec"): "15",
+    ("Service", "TimeoutStopSec"): "10",
+    ("Service", "User"): "airy",
+    ("Service", "Group"): "airy",
+    ("Service", "RuntimeDirectory"): "agentrt",
+    ("Service", "RuntimeDirectoryMode"): "0755",
+    ("Service", "StateDirectory"): "agentrt/alerts",
+    ("Service", "StateDirectoryMode"): "0750",
+    ("Service", "MemoryHigh"): "96M",
+    ("Service", "MemoryMax"): "160M",
+    ("Service", "CPUQuota"): "40%",
+    ("Service", "TasksMax"): "64",
+    ("Service", "LimitNOFILE"): "4096",
+    ("Service", "ProtectSystem"): "strict",
+    ("Service", "ProtectHome"): "yes",
+    ("Service", "PrivateTmp"): "yes",
+    ("Service", "NoNewPrivileges"): "yes",
+    ("Service", "CapabilityBoundingSet"): "",
+    ("Service", "AmbientCapabilities"): "",
+    ("Service", "RestrictAddressFamilies"): "AF_UNIX",
+    ("Service", "ProtectKernelTunables"): "yes",
+    ("Service", "ProtectKernelModules"): "yes",
+    ("Service", "ProtectControlGroups"): "yes",
+    ("Service", "RestrictNamespaces"): "yes",
+    ("Service", "RestrictRealtime"): "yes",
+    ("Service", "LockPersonality"): "yes",
+    ("Service", "SyslogIdentifier"): "airy-alertd",
+    ("Service", "StandardOutput"): "journal",
+    ("Service", "StandardError"): "journal",
+    ("Service", "OOMPolicy"): "stop",
+    ("Install", "WantedBy"): "agentrt.target",
+}
+
 # 共存单元只经 D-Bus 让 systemd 改一个运行时属性，不直接写 cgroupfs：
 # --runtime 的语义只有 systemd 能保证，自己写文件会在单元重载后被冲掉。
 # 服务在桌面 slice 未加载时以 0 退出，因此不挂 incident——无桌面机器
@@ -701,7 +798,45 @@ CHECK_PAIRS: dict[tuple[str, str], str] = {
 
 LLM = "airy-llm.service"
 
+# 备份单元按小时自评全量/增量，并在 04:00 顺带清理过期件。它以 root
+# 运行：读取 /etc/agentrt 与各 Agent 的数据目录需要越过业务组边界，而
+# 可写面由 StateDirectory 与 LogsDirectory 收窄到两个目录。ProtectSystem
+# 保持 strict，源码树与 /usr 在单元内仍然只读。
+BACKUP = "airymax-backup.service"
+
+BACKUP_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "Description"): "Hourly AirymaxOS Backup and Retention",
+    ("Service", "Type"): "oneshot",
+    ("Service", "ExecStart"): "/usr/bin/airy-backup --actor systemd auto",
+    ("Service", "StateDirectory"): "airy/backup",
+    ("Service", "StateDirectoryMode"): "0750",
+    ("Service", "LogsDirectory"): "airy",
+    ("Service", "TimeoutStartSec"): "3600",
+    ("Service", "Nice"): "10",
+    ("Service", "IOSchedulingClass"): "idle",
+    ("Service", "ProtectSystem"): "strict",
+    ("Service", "ProtectHome"): "yes",
+    ("Service", "PrivateTmp"): "yes",
+    ("Service", "NoNewPrivileges"): "yes",
+}
+
 AGENT_SLICE = "airymax-agent.slice"
+
+SESSION_CHOICE = "airy-session-choice.service"
+
+# 注销请求的触发面：会话清理钩子运行在桌面会话的受限域，只写请求文件，
+# 启动动作由 PID 1 完成，两个域各守自己的权限边界（§17.19.30）。
+SESSION_LOGOUT = "airy-session-logout.path"
+
+SESSION_LOGOUT_PAIRS: dict[tuple[str, str], str] = {
+    ("Path", "PathExists"): "/run/airymaxos/session/logout-request",
+    ("Path", "Unit"): "airy-session-switch@tui.service",
+    ("Install", "WantedBy"): "multi-user.target",
+}
+
+BOOT_TUI = "boot-tui.service"
+
+BOOT_IME = "boot-ime.service"
 
 # 推理单元的峰值内存取决于权重尺寸，绝对值上限会在换机型时把能跑的模型
 # 杀掉；比例上限则与机型无关，且正是 285H 需要的约束——现场三个实例把
@@ -750,7 +885,10 @@ LLM_PAIRS: dict[tuple[str, str], str] = {
     ("Service", "TasksMax"): "512",
     ("Service", "LimitNOFILE"): "65536",
     ("Service", "StateDirectory"): "airy-llm",
-    ("Service", "StateDirectoryMode"): "0750",
+    # 运行根同时住着服务账户与桌面面板的读者：0750 时非特权会话读不到
+    # 清单，面板只能报 absent，装机看起来一切正常而模型状态永远缺一项。
+    # 权重是公开资产，可读不构成泄漏；写权限仍只留给属主账户。
+    ("Service", "StateDirectoryMode"): "0755",
     ("Service", "ReadWritePaths"): "/var/lib/airy-llm",
     ("Service", "ProtectSystem"): "strict",
     ("Service", "ProtectHome"): "yes",
@@ -773,8 +911,161 @@ LLM_PAIRS: dict[tuple[str, str], str] = {
     ("Install", "WantedBy"): "agentrt.target",
 }
 
-SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
+# 选择器独占 tty1：与 getty 互斥靠 Conflicts + RemainAfterExit 两条一起实现，
+# 少一条就会在选择完成后把登录提示放回来。首次窗口 120 秒，此后按记住的
+# 选择只留 5 秒；而 oneshot 缺省启动超时只有 90 秒，TimeoutStartSec 必须
+# 单独放宽。
+SESSION_CHOICE_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "DefaultDependencies"): "no",
+    ("Unit", "After"): "local-fs.target getty@tty1.service",
+    ("Unit", "Before"): "graphical.target display-manager.service",
+    ("Unit", "Conflicts"): "getty@tty1.service rescue.target",
+    ("Service", "Type"): "oneshot",
+    ("Service", "RemainAfterExit"): "yes",
+    ("Service", "StandardInput"): "tty",
+    ("Service", "StandardOutput"): "tty",
+    # 结论行只走 stderr：画面留在 tty1，`reason=` 必须落 journal，否则
+    # 清屏与登录界面一覆盖，事后就分不清按键、超时与沿用记录。
+    ("Service", "StandardError"): "journal",
+    ("Service", "TTYPath"): "/dev/tty1",
+    ("Service", "TTYReset"): "yes",
+    ("Service", "TTYVHangup"): "yes",
+    ("Service", "TimeoutStartSec"): "150",
+    # 只在没有会话占用终端时开口：升级路径的 %posttrans 会在运行中的机器上
+    # 重放 boot-set，判据把这次重放挡下，避免选择器与 boot-tui 同占 tty1。
+    (
+        "Service",
+        "ExecCondition",
+    ): "/usr/lib/airymaxos/desktop/airy-session-cond.sh idle"
+       " airy-session-choice.service",
+    (
+        "Service",
+        "ExecStart",
+    ): "/usr/bin/airy-session-pick --timeout 120 --default gui --repeat-timeout 5",
+    ("Install", "WantedBy"): "sysinit.target",
+}
 
+# TUI 会话以 amuser 运行，/run 下的会话目录归 root：模式改写只能由
+# ExecStartPost 的 + 前缀提权重完成。退出后把 tty1 还给登录提示，故
+# ExecStopPost 固定回拉 getty；结论不在这里判断，由 TUI 自己写状态文件。
+#
+# 三个 stdio 与 TTYPath 同批出现：只写 TTYPath 时 systemd 不打开终端，
+# 进程没有控制终端，/dev/tty 打不开（实机运行期切换表现为
+# unavailable (tty)）。输入与输出都绑 tty1；诊断行留 journal，避免写到
+# 备用屏上。
+BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
+    ("Unit", "After"): "airy-session-choice.service",
+    ("Unit", "Conflicts"): "getty@tty1.service",
+    ("Service", "Type"): "notify",
+    ("Service", "User"): "amuser",
+    # 输入入口 /run/airy/input.sock 由本单元在共用运行目录里绑定：目录必须
+    # 对属组可写，且 Preserve 让会话退出时不删掉另外三条套接字。
+    ("Service", "Group"): "amuser",
+    ("Service", "RuntimeDirectory"): "airy",
+    ("Service", "RuntimeDirectoryMode"): "0770",
+    ("Service", "RuntimeDirectoryPreserve"): "yes",
+    ("Service", "StandardInput"): "tty",
+    ("Service", "StandardOutput"): "tty",
+    ("Service", "StandardError"): "journal",
+    ("Service", "TTYPath"): "/dev/tty1",
+    ("Service", "TTYReset"): "yes",
+    ("Service", "TTYVTDisallocate"): "yes",
+    ("Service", "ExecStart"): "/usr/bin/boot-tui",
+    (
+        "Service",
+        "ExecStartPost",
+    ): "-+/usr/lib/airymaxos/desktop/airy-session-state tui",
+    (
+        "Service",
+        "ExecStopPost",
+    ): "+-/usr/bin/systemctl --no-block start getty@tty1.service",
+    ("Service", "Restart"): "no",
+}
+
+# 输入法守护在 sysinit.target 拉起，早于选择器与会话入口：选择器一旦把
+# tty1 交给 boot-tui，/run/airy/ime.sock 就必须已经可连。RuntimeDirectory
+# 由 systemd 建 /run/airy；守护自己在路径已存在时启动失败，避免抢占另一
+# 实例的监听，故运行根在停止与重启后保留。词典缺失不退出：打一次
+# ime=no-dict 用空词典继续服务，界面据此决定是否放行输入；Restart 只覆盖
+# 真正的进程失败，不把降级路径变成反复重启。
+# 引导期两个同批守护（boot-ime 与 asr-gateway）共用的骨架：同一用户、
+# 同一 RuntimeDirectory、同一加固边界与退出语义。差异只在 ExecStart、
+# 设备可见性与附加组，各自在下面补齐；不各写一份，是因为两处一旦漂移，
+# 「只改了一个单元」的加固缺口不会有任何测试报出来。
+BOOT_DAEMON_BASE: dict[tuple[str, str], str] = {
+    ("Unit", "DefaultDependencies"): "no",
+    ("Unit", "After"): "local-fs.target",
+    ("Unit", "Before"): "airy-session-choice.service boot-tui.service",
+    ("Unit", "Wants"): "local-fs.target",
+    ("Service", "Type"): "simple",
+    ("Service", "User"): "amuser",
+    # 与 boot-tui 共用 /run/airy：创建者与客户端以不同用户运行，目录须对
+    # 属组可写；套接字本身由 run-sock 绑定后收到 0660，UMask 不再决定它。
+    ("Service", "Group"): "amuser",
+    ("Service", "UMask"): "0077",
+    ("Service", "RuntimeDirectory"): "airy",
+    ("Service", "RuntimeDirectoryMode"): "0770",
+    ("Service", "RuntimeDirectoryPreserve"): "yes",
+    ("Service", "Restart"): "on-failure",
+    ("Service", "RestartSec"): "200ms",
+    ("Service", "NoNewPrivileges"): "yes",
+    ("Service", "ProtectSystem"): "strict",
+    ("Service", "ProtectHome"): "yes",
+    ("Service", "PrivateTmp"): "yes",
+    ("Service", "RestrictAddressFamilies"): "AF_UNIX",
+    ("Service", "LockPersonality"): "yes",
+    ("Install", "WantedBy"): "sysinit.target",
+}
+
+# 输入面（输入法与语音）的守护必须在反复失败后仍能自动回到可用：systemd
+# 默认 10 s/5 次的启动限流会把崩溃循环的守护永久留在 failed，界面只能等
+# 人工 reset-failed。重启节拍仍由 RestartSec=200ms 控制，因此把限流关闭；
+# 执行面守护不在此列，它崩溃时动作面本应 fail-closed。
+INPUT_RESTART: dict[tuple[str, str], str] = {
+    ("Unit", "StartLimitIntervalSec"): "0",
+}
+
+BOOT_IME_PAIRS: dict[tuple[str, str], str] = {
+    **BOOT_DAEMON_BASE,
+    **INPUT_RESTART,
+    ("Service", "ExecStart"): "/usr/bin/boot-ime",
+    ("Service", "PrivateDevices"): "yes",
+}
+
+# 语音网关与输入法守护同批拉起：选择器把 tty1 交给 boot-tui 之后，
+# /run/airy/asr.sock 就该可连。与 boot-ime 的差别只有两处——不设
+# PrivateDevices（采集要开 /dev/snd/*），并用 SupplementaryGroups 补齐
+# 录音节点属组 audio（amuser 的附加组里没有 audio）。模型缺失、模板库
+# 非法、设备被占用都不退出：门禁降级为 unavailable / busy，客户端收到
+# 显式失败；Restart 只覆盖真正的进程失败。
+ASR_GATEWAY = "asr-gateway.service"
+
+ASR_PAIRS: dict[tuple[str, str], str] = {
+    **BOOT_DAEMON_BASE,
+    **INPUT_RESTART,
+    ("Service", "SupplementaryGroups"): "audio",
+    ("Service", "ExecStart"): "/usr/bin/asr-gateway",
+}
+
+# 执行面守护是唯一以 root 常驻的 TUI 组件：客户端只能发动作名，实参由守护
+# 侧注册表查出来，高危动作还要命中 root 预置的批准文件。属组设为 amuser，
+# 于是绑定后的 0660 套接字对 amuser 可读写、对其他用户不可见；principal
+# 取自内核 SO_PEERCRED，不从帧里取。
+#
+# 与 boot-ime / asr-gateway 的差别有三处：User=root、Group=amuser、把
+# ProtectSystem 从 strict 放宽到 full——被调用的 airy-* 前端要写 /var。
+# strict 会把整个 /var 变只读，等于让执行面自己跑不动。
+EXEC_FRONT = "airy-tui-exec.service"
+
+EXEC_PAIRS: dict[tuple[str, str], str] = {
+    **BOOT_DAEMON_BASE,
+    ("Service", "User"): "root",
+    ("Service", "Group"): "amuser",
+    ("Service", "ProtectSystem"): "full",
+    ("Service", "ExecStart"): "/usr/bin/airy-tui-exec",
+}
+
+SESSION_DROPIN = "user.slice.d/50-airymax-memory.conf"
 # 会话池是所有用户会话 scope 的共同父节点：AirymaxRT 直接 exec 出来的推理
 # 进程不在任何单元里，只有这一层能兜住。85% 留一成半给内核、system.slice
 # 与回写；硬上限只声明 MemoryMax，理由同 airymax-agent.slice（v1 hybrid 不
@@ -834,6 +1125,16 @@ CONSOLE_SINK_LINES: frozenset[str] = frozenset(
 )
 
 TIMERS: dict[str, dict[tuple[str, str], str]] = {
+    "airymax-backup.timer": {
+        ("Unit", "Description"): "Hourly AirymaxOS Backup Schedule",
+        ("Timer", "OnCalendar"): "hourly",
+        # 五分钟抖动把整点同时醒来的备份、更新检查与健康巡检错开，避免
+        # 同一分钟里四五个 oneshot 争 IO。Persistent 让关机跨过的整点
+        # 在下次开机后补跑一次，而不是整天没有全量。
+        ("Timer", "RandomizedDelaySec"): "5m",
+        ("Timer", "Persistent"): "true",
+        ("Install", "WantedBy"): "timers.target",
+    },
     "airymax-update-check.timer": {
         ("Unit", "Description"): "Daily AirymaxOS Update Check",
         ("Timer", "OnCalendar"): "daily",
@@ -899,11 +1200,17 @@ TIMERS: dict[str, dict[tuple[str, str], str]] = {
 
 UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     AGENT_SLICE,
+    ALERT,
+    ASR_GATEWAY,
+    BACKUP,
     BOOT_MOUNT,
+    BOOT_IME,
+    BOOT_TUI,
     BOOT_WATCH,
     COEXIST,
     DISK_HEALTH,
     DISK_MOUNT,
+    EXEC_FRONT,
     FIRSTBOOT,
     HEALTH,
     LLM,
@@ -911,10 +1218,21 @@ UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
     NET_DOCTOR,
     POWER,
     RT_BANDWIDTH,
+    SESSION_CHOICE,
+    SESSION_LOGOUT,
     UPDATE_CHECK,
 } | frozenset(TIMERS)
 
-_SECTIONS = frozenset({"Unit", "Service", "Slice", "Timer", "Install"})
+# 与单元同目录交付的声明式配置片段。tmpfiles 条目不解析成 INI，故单列一
+# 张表：条目行的每个字段都参与判定，改一个数字等于改运行根的属主与权限。
+# 目录本身归 systemd 的 StateDirectory 与服务账户，条目只负责把「root 先
+# 建、服务后写、桌面会话读」三种时序收敛到同一个结果。
+TMPFILES: dict[str, tuple[str, ...]] = {
+    "airymax-llm.conf": ("d /var/lib/airy-llm 0755 airy airy -",),
+    "airymax-session.conf": ("d /run/airymaxos/tui 0755 amuser amuser -",),
+}
+
+_SECTIONS = frozenset({"Unit", "Service", "Slice", "Timer", "Path", "Install"})
 _META = frozenset({
     ("Unit", "Description"),
     ("Unit", "Documentation"),
@@ -959,7 +1277,7 @@ def _deps(cfg: ConfigParser) -> dict[str, list[str]]:
 def _pairs(spec: Service) -> dict[tuple[str, str], str | None]:
     exec_start = spec.exec_start or (
         f"/usr/sbin/{spec.daemon}_d"
-        f" --config=/etc/agentrt/daemons/{spec.daemon}_d.conf"
+        f" --config=/etc/agentrt/{spec.conf or spec.daemon}.conf"
     )
     pairs: dict[tuple[str, str], str | None] = {
         ("Unit", "After"): f"{spec.after} {FIRSTBOOT}".strip(),
@@ -1120,6 +1438,25 @@ def _set_bad(
     ]
 
 
+def _oneshot_bad(name: str, cfg: ConfigParser) -> list[str]:
+    """oneshot 单元必须显式给出有限的启动超时。
+
+    Type=oneshot 的超时缺省为 infinity：ExecStart 一旦阻塞，启动事务就
+    无界等待，屏幕停在最后一行，现场只能靠猜。285H 的 plymouth 卡死正是
+    这一类。infinity、0 与非数字与「没写」等效或更糟，一律判负。
+    """
+    if _get(cfg, "Service", "Type") != "oneshot":
+        return []
+    value = _get(cfg, "Service", "TimeoutStartSec")
+    number = _seconds(value, 0)
+    if number is not None and number > 0:
+        return []
+    return [
+        f"{name}: Type=oneshot needs a finite TimeoutStartSec"
+        f" (got {value!r})"
+    ]
+
+
 def _service_bad(name: str, cfg: ConfigParser) -> list[str]:
     pairs = _pairs(SERVICES[name])
     return (
@@ -1211,6 +1548,50 @@ def _columns(name: str) -> int:
     )
 
 
+def _seq_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    """阶段序号必须从 1 连续编号。"""
+    index = sorted(item for item, _, _ in rows.values())
+    if index == list(range(1, len(rows) + 1)):
+        return []
+    return [f"{path.name}: 阶段序号必须从 1 连续编号"]
+
+
+def _name_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    """阶段名不含空白，宽度与字符数一致。"""
+    errs = [
+        f"{path.name}: 阶段名含空白，ExecStart 会把它拆成多个参数: {name!r}"
+        for name in rows
+        if any(char.isspace() for char in name)
+    ]
+    errs.extend(
+        f"{path.name}: 阶段 {name} 宽度 {width} != 实际 {_columns(name)}"
+        for name, (_, width, _) in rows.items()
+        if width != _columns(name)
+    )
+    return errs
+
+
+def _code_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    """console 代号纯 ASCII、无首尾空白、不重复。"""
+    errs = [
+        f"{path.name}: 阶段 {name} 的 console 代号不是纯 ASCII: {code!r}"
+        for name, (_, _, code) in rows.items()
+        if not code.isascii() or code != code.strip()
+    ]
+    codes = [code for _, _, code in rows.values()]
+    errs.extend(
+        f"{path.name}: console 代号重复: {code}"
+        for code in sorted({code for code in codes if codes.count(code) > 1})
+    )
+    return errs
+
+
 def _ui_table_bad(path: Path = UI_SH) -> list[str]:
     """阶段契约表必须连续编号、名称不含空白、宽度与字符一致、代号纯 ASCII。
 
@@ -1229,32 +1610,7 @@ def _ui_table_bad(path: Path = UI_SH) -> list[str]:
     rows = ui_rows(path)
     if not rows:
         return [f"{path.name}: 阶段契约表缺失或为空"]
-    errs = []
-    if sorted(index for index, _, _ in rows.values()) != list(
-        range(1, len(rows) + 1)
-    ):
-        errs.append(f"{path.name}: 阶段序号必须从 1 连续编号")
-    errs.extend(
-        f"{path.name}: 阶段名含空白，ExecStart 会把它拆成多个参数: {name!r}"
-        for name in rows
-        if any(char.isspace() for char in name)
-    )
-    errs.extend(
-        f"{path.name}: 阶段 {name} 宽度 {width} != 实际 {_columns(name)}"
-        for name, (_, width, _) in rows.items()
-        if width != _columns(name)
-    )
-    errs.extend(
-        f"{path.name}: 阶段 {name} 的 console 代号不是纯 ASCII: {code!r}"
-        for name, (_, _, code) in rows.items()
-        if not code.isascii() or code != code.strip()
-    )
-    codes = [code for _, _, code in rows.values()]
-    errs.extend(
-        f"{path.name}: console 代号重复: {code}"
-        for code in sorted({code for code in codes if codes.count(code) > 1})
-    )
-    return errs
+    return _seq_bad(path, rows) + _name_bad(path, rows) + _code_bad(path, rows)
 
 
 def _stage_arg_bad(
@@ -1350,24 +1706,37 @@ def _ui_dir_bad(name: str, cfg: ConfigParser) -> list[str]:
     ]
 
 
-def _health_bad(name: str, cfg: ConfigParser) -> list[str]:
-    return _pairs_bad(name, cfg, dict(HEALTH_PAIRS))
-
-
-def _firstboot_bad(name: str, cfg: ConfigParser) -> list[str]:
-    return _pairs_bad(name, cfg, dict(FIRSTBOOT_PAIRS))
-
-
-def _check_bad(name: str, cfg: ConfigParser) -> list[str]:
-    return _pairs_bad(name, cfg, dict(CHECK_PAIRS))
-
-
-def _llm_bad(name: str, cfg: ConfigParser) -> list[str]:
-    return _pairs_bad(name, cfg, dict(LLM_PAIRS))
-
-
 def _timer_bad(name: str, cfg: ConfigParser) -> list[str]:
     return _pairs_bad(name, cfg, dict(TIMERS[name]))
+
+
+# 名字 → 成对判据表。值在调用时复制，判据表本身只读；新增只声明键值的
+# 单元在这里加一行即可，没有登记的名字会落到模板判据，而漏登记本身由
+# check_dir 的 missing/unexpected unit 两条判据兜住。
+PAIR_SPECS: dict[str, dict[tuple[str, str], str | None]] = {
+    FIRSTBOOT: FIRSTBOOT_PAIRS,
+    HEALTH: HEALTH_PAIRS,
+    BOOT_MOUNT: BOOT_MOUNT_PAIRS,
+    BOOT_WATCH: BOOT_WATCH_PAIRS,
+    NET_DOCTOR: NET_DOCTOR_PAIRS,
+    DISK_MOUNT: DISK_MOUNT_PAIRS,
+    DISK_HEALTH: DISK_HEALTH_PAIRS,
+    RT_BANDWIDTH: RT_PAIRS,
+    MEMCAP: MEMCAP_PAIRS,
+    POWER: POWER_PAIRS,
+    COEXIST: COEXIST_PAIRS,
+    ALERT: ALERT_PAIRS,
+    BACKUP: BACKUP_PAIRS,
+    UPDATE_CHECK: CHECK_PAIRS,
+    LLM: LLM_PAIRS,
+    AGENT_SLICE: AGENT_SLICE_PAIRS,
+    SESSION_CHOICE: SESSION_CHOICE_PAIRS,
+    SESSION_LOGOUT: SESSION_LOGOUT_PAIRS,
+    BOOT_TUI: BOOT_TUI_PAIRS,
+    BOOT_IME: BOOT_IME_PAIRS,
+    ASR_GATEWAY: ASR_PAIRS,
+    EXEC_FRONT: EXEC_PAIRS,
+}
 
 
 def _body_bad(name: str, cfg: ConfigParser) -> list[str]:
@@ -1375,34 +1744,9 @@ def _body_bad(name: str, cfg: ConfigParser) -> list[str]:
         return _service_bad(name, cfg)
     if name in TARGETS:
         return _target_bad(name, cfg)
-    if name == FIRSTBOOT:
-        return _firstboot_bad(name, cfg)
-    if name == HEALTH:
-        return _health_bad(name, cfg)
-    if name == BOOT_MOUNT:
-        return _pairs_bad(name, cfg, dict(BOOT_MOUNT_PAIRS))
-    if name == BOOT_WATCH:
-        return _pairs_bad(name, cfg, dict(BOOT_WATCH_PAIRS))
-    if name == NET_DOCTOR:
-        return _pairs_bad(name, cfg, dict(NET_DOCTOR_PAIRS))
-    if name == DISK_MOUNT:
-        return _pairs_bad(name, cfg, dict(DISK_MOUNT_PAIRS))
-    if name == DISK_HEALTH:
-        return _pairs_bad(name, cfg, dict(DISK_HEALTH_PAIRS))
-    if name == RT_BANDWIDTH:
-        return _pairs_bad(name, cfg, dict(RT_PAIRS))
-    if name == MEMCAP:
-        return _pairs_bad(name, cfg, dict(MEMCAP_PAIRS))
-    if name == POWER:
-        return _pairs_bad(name, cfg, dict(POWER_PAIRS))
-    if name == COEXIST:
-        return _pairs_bad(name, cfg, dict(COEXIST_PAIRS))
-    if name == UPDATE_CHECK:
-        return _check_bad(name, cfg)
-    if name == LLM:
-        return _llm_bad(name, cfg)
-    if name == AGENT_SLICE:
-        return _pairs_bad(name, cfg, dict(AGENT_SLICE_PAIRS))
+    pairs = PAIR_SPECS.get(name)
+    if pairs is not None:
+        return _pairs_bad(name, cfg, dict(pairs))
     if name in TIMERS:
         return _timer_bad(name, cfg)
     return _incident_bad(name, cfg)
@@ -1498,6 +1842,7 @@ def check_file(path: Path) -> list[str]:
         + _doc_bad(path.name, cfg)
         + _body_bad(path.name, cfg)
         + _stage_bad(path.name, cfg)
+        + _oneshot_bad(path.name, cfg)
         + _console_bad(path.name, path)
         + _stage_arg_bad(
             path.name, cfg, ui_rows(ui_path(path.parent))
@@ -1528,6 +1873,309 @@ def check_script(path: Path = SCRIPT) -> list[str]:
     return errs
 
 
+FIRSTBOOT_PAYLOAD = f'readonly PAYLOAD="${{ROOT}}{PAYLOAD}"'
+
+
+def _func(text: str, name: str) -> str | None:
+    """取出 shell 脚本中某个函数的正文。
+
+    Args:
+        text: 脚本全文。
+        name: 函数名。
+
+    Returns:
+        花括号之间的正文；函数不存在时为 None。
+    """
+    match = re.search(
+        rf"^{re.escape(name)}\(\)\n\{{(.*?)^\}}", text, re.M | re.S
+    )
+    return match.group(1) if match else None
+
+
+def _payload_bad(path: Path) -> list[str]:
+    """首启只能在载荷在位时拉起 agentrt.target。
+
+    285H 现场：装机后重启 airy-llm，其 Requires=agentrt-firstboot 把首启
+    重跑了一遍，首启无条件 start agentrt.target，13 个单元全部以
+    216/GROUP 失败；临时建组后再起仍是 203/EXEC——*_d 根本不在镜像内。
+    缺载荷时拉起整栈只会把「这一层还没装」写成一屏 failed，掩盖真正的
+    故障。判据与失败模板的 ConditionPathExists 是同一个路径，任一处改动
+    都必须同步另一处，因此在这里把两处钉在一起。
+
+    Args:
+        path: 首启脚本路径。
+
+    Returns:
+        违约描述列表，空列表表示通过。
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return [f"{path.name}: missing script"]
+    errs: list[str] = []
+    if FIRSTBOOT_PAYLOAD not in text:
+        errs.append(f"{path.name}: must declare {FIRSTBOOT_PAYLOAD}")
+    body = _func(text, "start_stack")
+    if body is None:
+        return errs + [f"{path.name}: missing start_stack()"]
+    gate = body.find('"$PAYLOAD"')
+    start = body.find('"$SYSTEMCTL"')
+    if gate < 0 or start < 0 or gate > start:
+        errs.append(
+            f"{path.name}: start_stack() must test PAYLOAD before"
+            " starting agentrt.target"
+        )
+    return errs
+
+
+def check_firstboot(path: Path = FIRSTBOOT_SCRIPT) -> list[str]:
+    """校验首启脚本的格式、权限与载荷门控。
+
+    Args:
+        path: 首启脚本路径。
+
+    Returns:
+        违约描述列表，空列表表示通过。
+    """
+    return check_script(path) + _payload_bad(path)
+
+
+def _pre_text(text: str) -> str:
+    """取 spec 的 %pre 段落正文。
+
+    Args:
+        text: spec 全文。
+
+    Returns:
+        %pre 到下一个段落指令之间的文本；段落缺失时为空串。
+    """
+    match = re.search(r"^%pre\b(.*?)(?=^%[a-z]+)", text, re.M | re.S)
+    return match.group(1) if match else ""
+
+
+def _need_groups() -> set[str]:
+    """单元契约要求存在的组集合。
+
+    服务单元的 User 与 Group 都是 airy，SupplementaryGroups 由
+    SERVICES[*].groups 声明；两者合起来就是 %pre 必须建立的组。
+
+    Returns:
+        组名集合。
+    """
+    names = {"airy"}
+    for spec in SERVICES.values():
+        names.update(spec.groups.split())
+    return names
+
+
+GROUP_LOOP = re.compile(r"^\s*for grp in (.*?);\s*do", re.M | re.S)
+
+
+def _pre_groups(text: str) -> set[str]:
+    """%pre 循环建组清单中的组名。
+
+    Args:
+        text: spec 全文。
+
+    Returns:
+        组名集合；没有建组循环时为空集。
+    """
+    match = GROUP_LOOP.search(_pre_text(text))
+    if match is None:
+        return set()
+    return {
+        token.strip("\\")
+        for token in match.group(1).split()
+        if token.strip("\\")
+    }
+
+
+def check_groups(path: Path = SPEC) -> list[str]:
+    """%pre 必须建立单元契约声明的全部组。
+
+    285H 现场：firstboot 拉起 agentrt.target 时 12 个单元以 216/GROUP
+    失败，%pre 只建了 airy 与 airy-cogn，其余 11 个组不存在。组清单是单元
+    契约的一部分，改单元而漏改组只会在装机后的 journal 里出现，装机当时
+    什么都看不出来，因此这里把 SERVICES[*].groups 的并集与 %pre 的建组
+    清单对起来，并以循环建组保证新增组不必再抄一行。
+
+    Args:
+        path: 系统编排包 spec 路径。
+
+    Returns:
+        违约描述列表，空列表表示通过。
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return [f"{path.name}: missing spec"]
+    if not _pre_text(text):
+        return [f"{path.name}: missing %pre section"]
+    have = _pre_groups(text)
+    errs = [
+        f"{path.name}: %pre must create group {name}"
+        for name in sorted(_need_groups() - have)
+    ]
+    if not have:
+        errs.append(f"{path.name}: %pre must create groups in a loop")
+    return errs
+
+
+def _names_bad(names: set[str]) -> list[str]:
+    """顶层文件的缺件与多件。
+
+    Args:
+        names: 目录下顶层文件名集合。
+
+    Returns:
+        违约描述列表，缺件在前、多件在后。
+    """
+    errs = [f"missing unit {name}" for name in sorted(UNITS - names)]
+    errs.extend(
+        f"missing tmpfiles {name}" for name in sorted(set(TMPFILES) - names)
+    )
+    errs.extend(
+        f"{name}: unexpected unit file"
+        for name in sorted(names - UNITS - set(TMPFILES))
+    )
+    return errs
+
+
+def _tmpfiles_bad(path: Path, want: tuple[str, ...]) -> list[str]:
+    """tmpfiles 片段的文件权限与条目行。
+
+    Args:
+        path: 片段路径。
+        want: 必须出现的条目行，按原样比对。
+
+    Returns:
+        违约描述列表，空列表表示通过。
+    """
+    errs = _file_bad(path)
+    text = path.read_text(encoding="utf-8")
+    lines = {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    errs.extend(
+        f"{path.name}: missing entry: {entry}"
+        for entry in want
+        if entry not in lines
+    )
+    errs.extend(
+        f"{path.name}: unexpected entry: {entry}"
+        for entry in sorted(lines - set(want))
+    )
+    return errs
+
+
+def _nested(path: Path) -> set[str]:
+    """单元目录下非顶层的文件集合，即 drop-in 树。
+
+    Args:
+        path: 单元目录路径。
+
+    Returns:
+        相对路径字符串集合。
+    """
+    return {
+        item.relative_to(path).as_posix()
+        for item in path.rglob("*")
+        if item.is_file() and item.parent != path
+    }
+
+
+def _dropin_tree(path: Path, nested: set[str]) -> list[str]:
+    """drop-in 树的缺件、多件与逐文件内容。
+
+    Args:
+        path: 单元目录路径。
+        nested: 非顶层文件的相对路径集合。
+
+    Returns:
+        违约描述列表，空列表表示 drop-in 树完整。
+    """
+    errs = [
+        f"missing drop-in {name}" for name in sorted(set(DROPINS) - nested)
+    ]
+    errs.extend(
+        f"{name}: unexpected drop-in file"
+        for name in sorted(nested - set(DROPINS))
+    )
+    for name in sorted(nested & set(DROPINS)):
+        errs.extend(_dropin_bad(path / name, name))
+    return errs
+
+
+def _tree_bad(path: Path, names: set[str]) -> list[str]:
+    """名字集合与磁盘实物的差异，以及 drop-in 树的内容。
+
+    Args:
+        path: 单元目录路径。
+        names: 目录下顶层文件名集合。
+
+    Returns:
+        违约描述列表，逐条列出缺件与多件。
+    """
+    nested = _nested(path)
+    errs = _names_bad(names) + _dropin_tree(path, nested)
+    for rel in sorted(nested | names):
+        errs.extend(_console_bad(rel, path / rel))
+    return errs
+
+
+def _parse_all(
+    units: list[Path],
+) -> tuple[dict[str, ConfigParser], list[str]]:
+    """解析全部单元并检查依赖环。
+
+    Args:
+        units: 待解析的单元文件。
+
+    Returns:
+        解析成功的配置与违约描述列表；解析失败的单元不进图。
+    """
+    parsed: dict[str, ConfigParser] = {}
+    errs: list[str] = []
+    for item in units:
+        cfg, parse_errs = _parse(item)
+        errs.extend(parse_errs)
+        if cfg is not None:
+            parsed[item.name] = cfg
+    errs.extend(_cycle_bad(_graph(parsed)))
+    return parsed, errs
+
+
+def _unit_bad(
+    units: list[Path],
+    parsed: dict[str, ConfigParser],
+    rows: dict[str, tuple[int, int, str]],
+) -> list[str]:
+    """已解析单元的内容判据。
+
+    Args:
+        units: 待校验的单元文件。
+        parsed: 单元名到解析结果的映射。
+        rows: ui.sh 的阶段契约表。
+
+    Returns:
+        违约描述列表；解析失败的单元只报解析错，不再叠内容判据。
+    """
+    errs: list[str] = []
+    for item in units:
+        errs.extend(_file_bad(item))
+        cfg = parsed.get(item.name)
+        if cfg is None:
+            continue
+        errs.extend(_doc_bad(item.name, cfg))
+        errs.extend(_body_bad(item.name, cfg))
+        errs.extend(_stage_bad(item.name, cfg))
+        errs.extend(_oneshot_bad(item.name, cfg))
+        errs.extend(_stage_arg_bad(item.name, cfg, rows))
+    return errs
+
+
 def check_dir(path: Path) -> list[str]:
     """校验单元目录的全部静态契约。
 
@@ -1538,53 +2186,26 @@ def check_dir(path: Path) -> list[str]:
         违约描述列表，空列表表示全部通过。
     """
     files = sorted(item for item in path.iterdir() if item.is_file())
-    names = {item.name for item in files}
-    errs = [f"missing unit {name}" for name in sorted(UNITS - names)]
-    errs.extend(
-        f"{name}: unexpected unit file"
-        for name in sorted(names - UNITS)
-    )
-    nested = {
-        item.relative_to(path).as_posix()
-        for item in path.rglob("*")
-        if item.is_file() and item.parent != path
-    }
-    errs.extend(
-        f"missing drop-in {name}"
-        for name in sorted(set(DROPINS) - nested)
-    )
-    errs.extend(
-        f"{name}: unexpected drop-in file"
-        for name in sorted(nested - set(DROPINS))
-    )
-    for name in sorted(nested & set(DROPINS)):
-        errs.extend(_dropin_bad(path / name, name))
-    for rel in sorted(nested | names):
-        errs.extend(_console_bad(rel, path / rel))
+    errs = _tree_bad(path, {item.name for item in files})
     units = [item for item in files if item.name in UNITS]
-    parsed: dict[str, ConfigParser] = {}
-    for item in units:
-        cfg, parse_errs = _parse(item)
-        errs.extend(parse_errs)
-        if cfg is not None:
-            parsed[item.name] = cfg
-    errs.extend(_cycle_bad(_graph(parsed)))
+    for item in files:
+        if item.name in TMPFILES:
+            errs.extend(_tmpfiles_bad(item, TMPFILES[item.name]))
+    parsed, parse_errs = _parse_all(units)
+    errs.extend(parse_errs)
     script = ui_path(path)
     rows = ui_rows(script)
     errs.extend(_ui_table_bad(script))
-    for item in units:
-        errs.extend(_file_bad(item))
-        cfg = parsed.get(item.name)
-        if cfg is not None:
-            errs.extend(_doc_bad(item.name, cfg))
-            errs.extend(_body_bad(item.name, cfg))
-            errs.extend(_stage_bad(item.name, cfg))
-            errs.extend(_stage_arg_bad(item.name, cfg, rows))
+    errs.extend(_unit_bad(units, parsed, rows))
     errs.extend(check_script())
-    errs.extend(check_script(FIRSTBOOT_SCRIPT))
-    errs.extend(check_script(BOOT_MOUNT_SCRIPT))
-    errs.extend(check_script(BOOT_WATCH_SCRIPT))
-    errs.extend(check_script(NET_DOCTOR_SCRIPT))
+    errs.extend(check_firstboot())
+    for extra in (
+        BOOT_MOUNT_SCRIPT,
+        BOOT_WATCH_SCRIPT,
+        NET_DOCTOR_SCRIPT,
+    ):
+        errs.extend(check_script(extra))
+    errs.extend(check_groups())
     return errs
 
 

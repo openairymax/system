@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 开机阶段运行器回归测试
 #
@@ -9,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,11 +93,19 @@ class StageCase(unittest.TestCase):
     def test_ok(self) -> None:
         res = self.stage()
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn(
-            "[ 6/9 ] power           ok   landed=49/49 cap=100%"
-            " severity=ok charge=97%",
+        self.assertRegex(
             res.stdout,
+            r"\[ 6/9 \] power           ok   ms=\d+ landed=49/49 cap=100%"
+            r" severity=ok charge=97%\n",
         )
+
+    def test_duration(self) -> None:
+        """结论行带实测耗时：快阶段与慢阶段在日志里可以分开读。"""
+        res = self.stage(FAKE_SLEEP="1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        got = re.search(r"ok   ms=(\d+)", res.stdout)
+        self.assertIsNotNone(got, res.stdout)
+        self.assertGreaterEqual(int(got.group(1)), 900)
 
     def test_note(self) -> None:
         res = self.stage(first=FIRST, rc=3)
@@ -108,6 +118,7 @@ class StageCase(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("FAIL", res.stdout)
         self.assertIn("rc=1", res.stdout)
+        self.assertIn("cmd=airy-power", res.stdout)
 
     def test_once(self) -> None:
         self.assertEqual(self.stage().returncode, 0)
@@ -119,12 +130,12 @@ class StageCase(unittest.TestCase):
     def test_order(self) -> None:
         res = self.stage(keys="charge,landed")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("ok   charge=97% landed=49/49\n", res.stdout)
+        self.assertRegex(res.stdout, r"ok   ms=\d+ charge=97% landed=49/49\n")
 
     def test_no_facts(self) -> None:
         res = self.stage(keys="-")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("[ 6/9 ] power           ok\n", res.stdout)
+        self.assertRegex(res.stdout, r"\[ 6/9 \] power           ok   ms=\d+\n")
 
     def test_raw(self) -> None:
         res = self.stage()
@@ -132,7 +143,10 @@ class StageCase(unittest.TestCase):
         self.assertTrue(self.journal.exists())
 
     def test_repeat_quiet(self) -> None:
-        """同一结论在 REPEAT 之内不再转发快照：285H 的 9886 行噪声根因。"""
+        """同一结论在 REPEAT 之内不再转发快照：285H 的 9886 行噪声根因。
+
+        两轮的 ms= 必然不同，抑制仍命中，说明耗时没有进指纹。
+        """
         self.assertEqual(self.stage().returncode, 0)
         res = self.stage()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -168,8 +182,9 @@ class StageCase(unittest.TestCase):
         """起始行先落，卡住的阶段才有一行可指认的「我在第几步」。"""
         res = self.stage()
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(
-            res.stdout.splitlines()[0], "[ 6/9 ] power           ..."
+        self.assertRegex(
+            res.stdout.splitlines()[0],
+            r"^\[ 6/9 \] power           \.\.\. +up=\d+s$",
         )
 
     def test_heartbeat_while_slow(self) -> None:
@@ -178,7 +193,7 @@ class StageCase(unittest.TestCase):
             AIRY_STAGE_BEAT="1", AIRY_STAGE_LIMIT="3", FAKE_SLEEP="2"
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("wait used=1s limit=3s", res.stdout)
+        self.assertRegex(res.stdout, r"wait used=1s limit=3s up=\d+s")
         self.assertTrue(res.stdout.splitlines()[-1].endswith("charge=97%"))
 
     def test_no_heartbeat_when_fast(self) -> None:

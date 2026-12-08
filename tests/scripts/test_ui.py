@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 开机九阶段打印契约回归测试
 #
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -102,7 +104,18 @@ class Case(unittest.TestCase):
     def test_begin_line_names_the_stage(self):
         out = self.run_ui("ui_begin 数据分区")
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout, self.row(3, "data", "...") + "\n")
+        self.assertRegex(
+            out.stdout,
+            r"^\[ 3/9 \] data            \.\.\. +up=\d+s\n$",
+        )
+
+    def test_begin_line_carries_boot_clock(self):
+        """起始行带开机秒数：只有一行「...」时也能读出开机第几秒进的这一步。"""
+        out = self.run_ui("ui_begin 数据分区\nsleep 1\nui_begin 数据分区")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        ups = [int(m) for m in re.findall(r"up=(\d+)s", out.stdout)]
+        self.assertEqual(len(ups), 2, out.stdout)
+        self.assertGreaterEqual(ups[1], ups[0] + 1, out.stdout)
 
     def test_ok_line_carries_key_values(self):
         out = self.run_ui("ui_ok 数据分区 mounted=/data dev=/dev/nvme0n1p4")
@@ -149,11 +162,13 @@ class Case(unittest.TestCase):
         cols = [width(row[: row.index("ok")]) for row in rows]
         self.assertEqual(cols[0], cols[1], "token 列必须对齐")
 
-    def test_beat_reports_used_and_limit(self):
+    def test_beat_reports_used_limit_and_clock(self):
+        """心跳自带 used/limit 与开机秒数：只剩 wait 行时仍能定位时刻。"""
         out = self.run_ui("ui_beat 换页上限 40 60")
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(
-            out.stdout, self.row(5, "swaplimit", "wait", "used=40s limit=60s") + "\n"
+        self.assertRegex(
+            out.stdout,
+            r"^\[ 5/9 \] swaplimit       wait used=40s limit=60s up=\d+s\n$",
         )
 
     def test_journal_receives_the_stage_name(self):
@@ -378,6 +393,24 @@ class LocaleCase(Case):
         self.assertEqual(c.returncode, 0, c.stderr)
         self.assertEqual(u.returncode, 0, u.stderr)
         self.assertEqual(u.stdout, c.stdout)
+
+    def test_fold_call_pins_the_child(self):
+        """折叠 sed 的 locale 必须写在命令行上，不能只写在函数里。
+
+        function 内的 local LC_ALL=C 只影响 bash 自己的模式匹配，不导出给
+        子进程；sed 继承调用方的 LANG（285H 上是 zh_CN.UTF-8），方括号区间
+        走排序规则后把 '[ 2/9 ]' 与 token 一并折成 '?'。这条判据不依赖测试
+        机装没装排序 locale，任何环境都能判。
+        """
+        files = (UI, ROOT.parent / "distro" / "desktop" / "boot_state.sh")
+        for path in files:
+            hits = 0
+            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "[^ -~]" not in line:
+                    continue
+                hits += 1
+                self.assertIn("LC_ALL=C sed", line, f"{path.name}:{no}")
+            self.assertGreater(hits, 0, f"{path.name} 缺少折叠调用")
 
 
 if __name__ == "__main__":

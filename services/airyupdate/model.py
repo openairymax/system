@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 升级通道数据契约
 #
@@ -16,6 +17,7 @@
 
 from __future__ import annotations
 
+import platform
 from dataclasses import dataclass
 
 __all__ = [
@@ -26,12 +28,14 @@ __all__ = [
     "EXIT_OK",
     "EXIT_REINSTALL",
     "EXIT_UNKNOWN",
+    "FEED_BASE",
     "FEED_URL",
+    "FEED_X86",
     "FIELDS",
     "ISO_FIELDS",
     "ISO_OPTIONAL",
     "KERNEL_FIELDS",
-    "NOTES_HOSTS",
+    "RELEASE_HOSTS",
     "SCHEMA_VERSION",
     "STATE_DIR",
     "STATE_FILE",
@@ -39,6 +43,8 @@ __all__ = [
     "Identity",
     "Kernel",
     "Manifest",
+    "feed_name",
+    "feed_url",
 ]
 
 SCHEMA_VERSION = 1
@@ -47,12 +53,40 @@ CHANNEL_STABLE = "stable"
 
 CHANNELS = frozenset({CHANNEL_STABLE})
 
-FEED_URL = (
+FEED_BASE = (
     "https://github.com/openairymax/agent-linux"
-    "/releases/latest/download/channel.json"
+    "/releases/latest/download"
 )
 
-NOTES_HOSTS = frozenset({"github.com"})
+# 清单名按架构分：x86_64 沿用 channel.json（0.0.5 装机端的取件地址写死在
+# 这个名字上，改名等于让存量机器永远收不到更新），其余架构为
+# channel-<arch>.json。没有对应清单的架构走「尚未发版」，不回落到 x86_64：
+# 把 x86_64 的 ISO 摘要在 aarch64 上渲染成「可升级」是把机器引向装不上的
+# 介质。
+FEED_X86 = frozenset({"x86_64"})
+
+
+def feed_name(machine=None):
+    arch = (machine or platform.machine() or "").lower()
+    if arch in FEED_X86:
+        return "channel.json"
+    return "channel-%s.json" % (arch or "unknown")
+
+
+def feed_url(machine=None):
+    return "%s/%s" % (FEED_BASE, feed_name(machine))
+
+
+FEED_URL = feed_url()
+
+# 发行资产下载会从 github.com 302 到 GitHub 自有 CDN，取件复核最终地址、
+# 校验清单里的资产地址时都必须把这些落地域名一并视为可信；否则日常检查
+# 在联网机器上也会被判越界。只列 GitHub 的资产 CDN，不放宽到任意地址。
+RELEASE_HOSTS = frozenset({
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+})
 
 STATE_DIR = "/var/lib/airy-update"
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # 探针的判定结论
 #
@@ -29,7 +30,7 @@ __all__ = ["STATUS", "SAMPLE", "VERIFY", "Report", "State"]
 
 NAME = "airy-probe"
 
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 
 STATUS = "status"
 
@@ -64,6 +65,7 @@ class Report:
     """一次 status / sample / verify 的完整结论。"""
 
     mode: str
+    tracefs: str
     events: tuple[Event, ...]
     channels: tuple[Channel, ...]
     attempts: tuple[Outcome, ...]
@@ -106,6 +108,10 @@ class Report:
             return BLOCKED_HINT
         if self.missing or not self.stats.facts:
             return SURFACE_HINT
+        return self._run_hint()
+
+    def _run_hint(self) -> str:
+        """取证面可用时的建议：窗口失败、空窗、或全部成立。"""
         if any(item.state == UNAVAILABLE for item in self.samples):
             return WINDOW_HINT
         if self.mode == VERIFY and not self.witnessed:
@@ -122,6 +128,7 @@ class Report:
             "probe": NAME,
             "version": VERSION,
             "mode": self.mode,
+            "tracefs": self.tracefs,
             "state": self.state.value,
             "hint": self.hint,
             "readable": self.readable,
@@ -197,5 +204,6 @@ def _sample(item: Sample) -> dict[str, object]:
         "state": item.state,
         "reason": item.reason,
         "hit": item.hit,
+        "written": item.written,
         "counts": dict(item.counts),
     }

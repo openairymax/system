@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # AirymaxOS 大模型运行环境契约测试
 #
@@ -42,6 +43,7 @@ class TokenTest(unittest.TestCase):
                 "no-runtime",
                 "no-model",
                 "no-manifest",
+                "manifest-unreadable",
                 "digest-mismatch",
                 "asset-corrupt",
                 "state-unwritable",

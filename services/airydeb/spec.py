@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # 由已解包的 deb 目录树生成最小 RPM 配方
 #
@@ -28,7 +29,7 @@ import shlex
 from pathlib import Path
 
 from . import control
-from .err import Fault
+from airylib.err import Fault
 
 __all__ = ["ARCHS", "entries", "legal", "meta", "text", "upstream"]
 

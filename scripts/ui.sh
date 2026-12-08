@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 # ===========================================================================
 # ui.sh — 开机九阶段打印契约的唯一实现
 #
@@ -16,8 +17,11 @@
 #   ui_total
 #
 # 输出形态（console 只出 ASCII，journal 出中文）：
+#   console: [ 3/9 ] data            ...   up=8s
+#   journal: [ 3/9 ] 数据分区        ...   up=8s
 #   console: [ 3/9 ] data            ok   mounted=/data dev=/dev/nvme0n1p4
 #   journal: [ 3/9 ] 数据分区        ok   mounted=/data dev=/dev/nvme0n1p4
+#   console: [ 5/9 ] swaplimit       wait used=30s limit=60s up=38s
 #
 # 为什么两套措辞：本地屏是 Linux VT，镜像里的 FONT 为 latarcyrheb-sun16，
 # 该字体没有 CJK 字形；而 VT 字体上限 512 个字形，装不下一个中文字库。
@@ -93,6 +97,15 @@ readonly UI_STAGES=(
     '8|桌面就绪|8|desktop'
     '9|自检与取证|10|health'
 )
+# 阶段 → 专属生产者单元。只登记「剖面可以把整个单元屏蔽掉」的阶段：单元
+# 被 mask 后该阶段永远不会发射，宿主的段完整性断言必须按同一份归属放行，
+# 否则判据会要求一个按设计不存在的段。屏蔽清单本身不在这里——谁执行 mask，
+# 谁就是事实源（验收夹具的 %post），本表只回答「这个单元负责哪一段」。
+# shellcheck disable=SC2034  # 仅由宿主侧解析器读取，guest 运行期不消费
+readonly UI_STAGE_UNITS=(
+    'desktop|airymax-desktop-ready.service'
+)
+
 readonly UI_COL=16
 
 _ui_err() {
@@ -179,14 +192,18 @@ _ui_fmt() {
 # 折叠必须按字节判定：UTF-8 locale 下 sed 的方括号区间走排序规则，
 # '[ -~]' 不再是 0x20..0x7E，标点之外的字母数字会被判为「非 ASCII」而
 # 整行替换成 '?'（run 42426433371 的九阶段行就是这样，[ ?/? ] ??????）。
-# 外壳正则与 sed 都只认 LC_ALL=C 的字节语义，因此 locale 钉在本函数内，
-# 不依赖调用方的 LANG。
+# 外壳正则由下方 local LC_ALL=C 钉住；sed 是子进程，local 不会把它导出，
+# 它继承的是调用方的 LANG——285H 上 LANG=zh_CN.UTF-8，于是整行连
+# '[ 2/9 ]' 与 token 一起退化成 '?'。因此 sed 调用点必须自带 LC_ALL=C
+# 前缀，function 内的 local 只够管 bash 自己的模式匹配。
+# 字节语义下一个汉字是三个字节，逐个换成 '?' 会把一个词拉成三个问号；
+# 折叠按连续段做，一段非 ASCII 只留一个 '?'，屏幕宽度不随编码膨胀。
 _ui_ascii() {
     local text="$1"
     local LC_ALL=C
 
     case "${text}" in
-        *[!-~]*) printf '%s' "${text}" | sed 's/[^ -~]/?/g' ;;
+        *[!-~]*) printf '%s' "${text}" | LC_ALL=C sed 's/[^ -~]\+/?/g' ;;
         *) printf '%s' "${text}" ;;
     esac
 }
@@ -214,15 +231,45 @@ ui_total() {
     printf '%s\n' "${#UI_STAGES[@]}"
 }
 
+# 开机秒数只在这里读一次：读数取 /proc/uptime（CLOCK_BOOTTIME，含挂起），
+# 用 read 内建直接读，不为一行多起进程。取不到（chroot、受限挂载、格式异常）
+# 时返回空串，调用方据此整段不写，也不写 0：「没有计时这个事实」与「开机
+# 第 0 秒」在验收现场是两件事。
+_ui_up() {
+    local up='' rest=''
+
+    if read -r up rest 2>/dev/null </proc/uptime; then
+        case "${up}" in
+        '' | *[!0-9.]*) up='' ;;
+        *) up="${up%%.*}" ;;
+        esac
+    else
+        up=''
+    fi
+    printf '%s' "${up}"
+}
+
 # 阶段行前导。序号与总数只来自契约表，调用方不重复它们：一旦允许自报，
 # 同一阶段在不同脚本里就会报出不同的序号。
+#
+# 起始行额外带 up=<开机秒数>：卡住时屏幕上可能只有这一行「...」，没有它
+# 就分不清是刚进这一步还是已经停在这里一分多钟；结论行要等工具退出才出现，
+# 而卡在系统调用里时那一刻永远不来。起止两个读数（up= 与结论行的 ms=）
+# 合起来就是「第几步、开机第几秒进的、这一步花了多久」。
 ui_begin() {
+    local up=''
+
     if [ "$#" -ne 1 ]; then
         _ui_err "${UI_EUSAGE}" "usage: ui_begin <stage>" "用法: ui_begin <阶段名>"
         return
     fi
 
-    _ui_put "$1" '...'
+    up="$(_ui_up)"
+    if [ -n "${up}" ]; then
+        _ui_put "$1" '...' "up=${up}s"
+    else
+        _ui_put "$1" '...'
+    fi
 }
 
 ui_ok() {
@@ -239,8 +286,18 @@ ui_fail() {
 
 # 长等待的周期心跳：阶段运行器按 AIRY_STAGE_BEAT（默认 30 秒）调用，行里
 # 同时给出已用与上限，「还在跑」与「已越界」因此不必靠猜。
+#
+# 心跳也带 up=<开机秒数>：卡住的阶段连落多行 wait，起始行早被推出屏幕，
+# 只剩 used= 这一相对读数时无法判断这台机器是开机第 10 秒还是第 300 秒。
+# up= 与起始行同义同源，屏幕上任意一行都足以把时刻落回开机时间轴。
 ui_beat() {
-    _ui_put "$1" 'wait' "used=${2:-0}s limit=${3:-60}s"
+    local up='' tail="used=${2:-0}s limit=${3:-60}s"
+
+    up="$(_ui_up)"
+    if [ -n "${up}" ]; then
+        tail="${tail} up=${up}s"
+    fi
+    _ui_put "$1" 'wait' "${tail}"
 }
 
 # 去重标记目录：全局共享的固定路径，理由见文件头。UI_STATE 只供回归把标记

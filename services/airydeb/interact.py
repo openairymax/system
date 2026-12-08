@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 #
 # 终端确认与提权
 #
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
-from .err import EXIT_ENV, EXIT_POLICY, Fault
+from airylib.err import EXIT_ENV, EXIT_POLICY, Fault
 
 __all__ = ["ask", "elevate"]
 

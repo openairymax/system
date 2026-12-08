@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# ===========================================================================
+# boot-tui — 引导期 TUI 会话
+#
+# 由 airy-session-choice 在 tui 分支显式 start，没有 [Install]：它不该被
+# 固定拉起，否则选择器的结论就没有意义。
+#
+# TTYVTDisallocate=yes 让退出后的 VT 被回收，getty 回到干净的 tty1；
+# ExecStopPost 只做「把终端还给登录提示」，不判断退出原因——会话结局由
+# boot-tui 自己写进 /run 的状态文件。
+#
+# 三个 stdio 缺一不可：只写 TTYPath 时 systemd 不打开终端，进程没有控制
+# 终端，/dev/tty 打不开，会话入口直接以 unavailable (tty) 退出。
+# StandardInput=tty 让 systemd 打开 tty1 并把它设为控制终端；
+# StandardOutput 跟随同一终端；诊断行留在 journal，免得盖住备用屏上的帧。
+#
+# ExecStartPost 用 root 身份写 mode：单元本身以 amuser 运行，而 /run 下的
+# 会话目录归 root 所有，amuser 只读。
+#
+# RuntimeDirectory=airy 与三个守护共有：本单元要在其中 bind 输入入口
+# /run/airy/input.sock，目录必须对属组可写，故 Mode=0770；Preserve=yes
+# 让会话退出时不要把另外三条套接字一并删掉，否则再切回 TUI 就无入口可用。
+#
+# SSoT: 0.0.5 方案 §14.1、§14.15。
+# ===========================================================================
+[Unit]
+Description=AirymaxOS boot TUI session
+Documentation=https://atomgit.com/openairymax/agent-linux
+After=airy-session-choice.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=notify
+User=amuser
+Group=amuser
+RuntimeDirectory=airy
+RuntimeDirectoryMode=0770
+RuntimeDirectoryPreserve=yes
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVTDisallocate=yes
+ExecStart=/usr/bin/boot-tui
+ExecStartPost=-+/usr/lib/airymaxos/desktop/airy-session-state tui
+ExecStopPost=+-/usr/bin/systemctl --no-block start getty@tty1.service
+Restart=no
