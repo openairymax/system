@@ -58,9 +58,18 @@ fn frame(action: &str, trace: &str) -> String {
 }
 
 /// 发一行、读一行。
+///
+/// 超长帧的契约是「先拒绝再关闭」：守护读满上限即回拒绝并断开，写端在
+/// 断开后可能命中 EPIPE。这是预期路径而非失败——拒绝应答已在断开前写入
+/// 读方向，仍按读取结果断言。
 fn ask(client: &UnixStream, line: &str) -> String {
     let mut writer = client;
-    writeln!(writer, "{line}").expect("写请求");
+    if let Err(err) = writeln!(writer, "{line}") {
+        assert!(
+            line.len() > MAX_FRAME && err.kind() == std::io::ErrorKind::BrokenPipe,
+            "写请求: {err}"
+        );
+    }
     let mut reader = BufReader::new(client);
     let mut answer = String::new();
     reader.read_line(&mut answer).expect("读应答");
