@@ -252,10 +252,9 @@ mod tests {
     /// 从端必须由测试自己另开一路描述符：`Term` 打开的是同一台终端，
     /// 属性是全终端共享的，退出前后各读一次就是从端上的同一份真值。
     fn slave_of() -> (rustix::fd::OwnedFd, rustix::fd::OwnedFd, PathBuf) {
-        let master = rustix::pty::openpt(
-            rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY,
-        )
-        .expect("开伪终端主端");
+        let master =
+            rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY)
+                .expect("开伪终端主端");
         rustix::pty::grantpt(&master).expect("授权伪终端");
         rustix::pty::unlockpt(&master).expect("解锁伪终端");
         let name = rustix::pty::ptsname(&master, Vec::new()).expect("取从端路径");
@@ -265,7 +264,11 @@ mod tests {
             rustix::fs::Mode::empty(),
         )
         .expect("开从端");
-        (master, slave, PathBuf::from(name.to_string_lossy().into_owned()))
+        (
+            master,
+            slave,
+            PathBuf::from(name.to_string_lossy().into_owned()),
+        )
     }
 
     /// 属性指纹：四组标志逐位加全部控制字符，任何一项变化都会让指纹不同。
@@ -290,7 +293,8 @@ mod tests {
             let term = Term::at(&path).expect("切到 raw");
             let raw = tcgetattr(&slave).expect("读 raw 属性");
             assert!(
-                !raw.local_modes.contains(LocalModes::ICANON | LocalModes::ECHO),
+                !raw.local_modes
+                    .contains(LocalModes::ICANON | LocalModes::ECHO),
                 "raw 必须关掉行缓冲与回显"
             );
             drop(term);
@@ -310,7 +314,11 @@ mod tests {
         });
         assert!(unwound.is_err(), "panic 必须展开");
         let after = tcgetattr(&slave).expect("读退出后属性");
-        assert_eq!(shape(&before), shape(&after), "panic 展开后属性必须逐项复原");
+        assert_eq!(
+            shape(&before),
+            shape(&after),
+            "panic 展开后属性必须逐项复原"
+        );
     }
 
     #[test]

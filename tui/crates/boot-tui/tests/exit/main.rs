@@ -152,8 +152,7 @@ fn an_unavailable_tty_leaves_the_terminal_alone() {
 /// 单元必须在会话退出后把 tty1 还给 agetty：这是「回落登录提示」的静态半边。
 #[test]
 fn the_unit_returns_tty1_to_agetty() {
-    let unit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../units/boot-tui.service");
+    let unit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../units/boot-tui.service");
     let text = fs::read_to_string(&unit).expect("读 boot-tui 单元");
     for key in [
         "TTYReset=yes",
