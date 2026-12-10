@@ -121,6 +121,10 @@ fn announce(line: &str) {
 /// 窗口为 0 时立即取默认值：没有可等的时间，就不该为一次不会发生的读键
 /// 去改终端属性。无终端可用的机器（如无人值守或串口旁路）因此拿到的是
 /// 明确的 timeout，而不是被终端错误改写成另一条依据。
+///
+/// 进入等待前先在串口留一行 `AIRYMAX-SESSION-PICK wait=<秒>`：自动化注入
+/// 按键的助手以它为准才开始发键。早于用户态送达的按键会停在固件菜单里
+/// 打断倒计时，而那段停滞在串口上没有任何输出，事后无法归因。
 fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
     if secs == 0 {
         return (fallback, "timeout");
@@ -138,6 +142,7 @@ fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
     if rustix::termios::tcsetattr(&tty, rustix::termios::OptionalActions::Now, &raw).is_err() {
         return (fallback, "no-raw");
     }
+    eprintln!("AIRYMAX-SESSION-PICK wait={secs}");
     let outcome = wait_key(&mut tty, secs, fallback);
     let _ = rustix::termios::tcsetattr(&tty, rustix::termios::OptionalActions::Now, &saved);
     let _ = rustix::termios::tcflush(&tty, rustix::termios::QueueSelector::IFlush);
