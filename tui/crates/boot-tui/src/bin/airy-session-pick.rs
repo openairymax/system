@@ -42,6 +42,12 @@ const TTY: &str = "/dev/tty1";
 /// 结论与拉起步骤同时写这里，串口日志即可判定引导期走向。
 const CONSOLE: &str = "/dev/console";
 
+/// 活动控制台列表：末位是 /dev/console 的实际落点。
+const CON_ACTIVE: &str = "/sys/class/tty/console/active";
+
+/// 串口设备名可由环境覆盖，控制台判据与 con.sh 共用这一项。
+const CON_SER_ENV: &str = "AIRY_CON_SERIAL";
+
 /// 拉起 TUI 会话的入口。
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
@@ -107,13 +113,42 @@ fn remember(choice: Choice, reason: &str) {
     }
 }
 
+/// 串口设备名按架构派生：x86_64 的 8250 是 ttyS0，aarch64 的 PL011 是
+/// ttyAMA0。写死一个名字会让另一架构的通道判定永远落空。
+fn serial() -> std::path::PathBuf {
+    if let Ok(dev) = std::env::var(CON_SER_ENV) {
+        return std::path::PathBuf::from(dev);
+    }
+    if std::env::consts::ARCH == "aarch64" {
+        root::path("/dev/ttyAMA0")
+    } else {
+        root::path("/dev/ttyS0")
+    }
+}
+
+/// 串口恒入选；/dev/console 仅当它不是串口时才补一份，避免同一行落两次。
+fn con_devs() -> Vec<std::path::PathBuf> {
+    let ser = serial();
+    let last = fs::read_to_string(root::path(CON_ACTIVE))
+        .ok()
+        .and_then(|s| s.split_whitespace().last().map(str::to_owned));
+    let mut devs = vec![ser.clone()];
+    if last.as_deref() != ser.file_name().and_then(|n| n.to_str()) {
+        devs.push(root::path(CONSOLE));
+    }
+    devs
+}
+
+/// 写串口与本地控制台：只接串口的现场靠它判定，本地屏保留同一行。
 /// 控制台是引导期的现场：journal 要等系统起来才读得到，串口日志就是
 /// 验收的判定输入。写不进去不影响选择，结论已经落盘。
 fn announce(line: &str) {
-    let Ok(mut con) = OpenOptions::new().append(true).open(root::path(CONSOLE)) else {
-        return;
-    };
-    let _ = writeln!(con, "{line}");
+    for dev in con_devs() {
+        let Ok(mut con) = OpenOptions::new().append(true).open(dev) else {
+            continue;
+        };
+        let _ = writeln!(con, "{line}");
+    }
 }
 
 /// 打开 tty1 并在原始终端里等一个键。
@@ -143,6 +178,7 @@ fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
         return (fallback, "no-raw");
     }
     eprintln!("AIRYMAX-SESSION-PICK wait={secs}");
+    announce(&format!("AIRYMAX-SESSION-PICK wait={secs}"));
     let outcome = wait_key(&mut tty, secs, fallback);
     let _ = rustix::termios::tcsetattr(&tty, rustix::termios::OptionalActions::Now, &saved);
     let _ = rustix::termios::tcflush(&tty, rustix::termios::QueueSelector::IFlush);
