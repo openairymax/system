@@ -39,6 +39,9 @@ use boot_tui::root;
 /// 会话选择独占的终端。
 const TTY: &str = "/dev/tty1";
 
+/// 结论与拉起步骤同时写这里，串口日志即可判定引导期走向。
+const CONSOLE: &str = "/dev/console";
+
 /// 拉起 TUI 会话的入口。
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         }
     };
     let (choice, reason) = decide(&opts);
+    announce(&pick::summary_line(choice, reason, &opts));
     match pick::write_choice(&opts.dir, choice) {
         Ok(()) => eprintln!("AIRYMAX-SESSION choice={} reason={reason}", choice.word()),
         Err(err) => eprintln!(
@@ -101,6 +105,15 @@ fn remember(choice: Choice, reason: &str) {
     if let Err(err) = pick::write_preferred(&root::path(pick::PREFERRED), choice) {
         eprintln!("AIRYMAX-SESSION preferred={err}");
     }
+}
+
+/// 控制台是引导期的现场：journal 要等系统起来才读得到，串口日志就是
+/// 验收的判定输入。写不进去不影响选择，结论已经落盘。
+fn announce(line: &str) {
+    let Ok(mut con) = OpenOptions::new().append(true).open(root::path(CONSOLE)) else {
+        return;
+    };
+    let _ = writeln!(con, "{line}");
 }
 
 /// 打开 tty1 并在原始终端里等一个键。
@@ -198,7 +211,7 @@ fn start_tui() {
         .args(["--no-block", "start", "boot-tui.service"])
         .status()
     {
-        Ok(status) if status.success() => {}
+        Ok(status) if status.success() => announce("AIRYMAX-SESSION start=boot-tui status=ok"),
         Ok(status) => eprintln!("AIRYMAX-SESSION start=boot-tui status={status}"),
         Err(err) => eprintln!("AIRYMAX-SESSION start=boot-tui error={err}"),
     }

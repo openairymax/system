@@ -207,6 +207,20 @@ pub fn countdown_line(secs: u64, fallback: Choice) -> String {
     format!("剩余 {secs} 秒，超时进入{mode}")
 }
 
+/// 结论的单行对外形态，写控制台即进串口日志。
+///
+/// 结论原来只进 journal，机器在窗口内停住时串口上既没有「按了哪条规则」
+/// 也没有「两个窗口各多长」，现场只能靠时间反推。这一行把结论、依据与
+/// 两个窗口写在一起，验收的四条会话路径都从它读。
+pub fn summary_line(choice: Choice, reason: &str, opts: &Opts) -> String {
+    format!(
+        "AIRYMAX-SESSION choice={} reason={reason} timeout={} repeat={}",
+        choice.word(),
+        opts.timeout,
+        opts.repeat
+    )
+}
+
 /// 原子写一页：同目录临时文件 + rename，读方不会看到半行。
 fn write_page(dir: &Path, name: &str, choice: Choice) -> io::Result<()> {
     fs::create_dir_all(dir)?;
@@ -246,7 +260,7 @@ pub fn write_preferred(path: &Path, choice: Choice) -> io::Result<()> {
 mod tests {
     use super::{
         cmdline_off, countdown_line, judge, key_bit, keyboard_at, parse_args, read_preferred,
-        write_choice, write_preferred, Choice, Opts, DIR, KEY_A, PREFERRED,
+        summary_line, write_choice, write_preferred, Choice, Opts, DIR, KEY_A, PREFERRED,
     };
     use std::path::PathBuf;
 
@@ -358,6 +372,24 @@ mod tests {
         assert!(countdown_line(119, Choice::Gui).contains("119"));
         assert!(countdown_line(5, Choice::Gui).contains("图形桌面"));
         assert!(countdown_line(5, Choice::Tui).contains("文本模式"));
+    }
+
+    #[test]
+    fn the_summary_line_carries_choice_reason_and_windows() {
+        let opts = Opts::default();
+        assert_eq!(
+            summary_line(Choice::Tui, "key", &opts),
+            "AIRYMAX-SESSION choice=tui reason=key timeout=120 repeat=5"
+        );
+        let tuned = Opts {
+            timeout: 30,
+            repeat: 3,
+            ..Opts::default()
+        };
+        assert_eq!(
+            summary_line(Choice::Gui, "timeout", &tuned),
+            "AIRYMAX-SESSION choice=gui reason=timeout timeout=30 repeat=3"
+        );
     }
 
     #[test]

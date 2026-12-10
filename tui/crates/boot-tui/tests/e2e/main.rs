@@ -192,6 +192,20 @@ fn 冷启动默认进桌面() {
 }
 
 #[test]
+fn 结论同时写到控制台() {
+    let root = Root::new("pick-con");
+    root.write("dev/console", "");
+    let dir = root.session();
+    let out = root.pick(&["--dir", &dir, "--timeout", "0", "--default", "gui"]);
+    expect_code(&out, 0, "冷启动默认 GUI");
+    let con = std::fs::read_to_string(root.at("dev/console")).expect("读控制台");
+    assert!(
+        con.contains("AIRYMAX-SESSION choice=gui reason=timeout timeout=0 repeat=5"),
+        "控制台行必须带结论、依据与两个窗口，实际 {con:?}"
+    );
+}
+
+#[test]
 fn 冷启动选择终端界面() {
     let root = Root::new("pick-tui");
     let dir = root.session();
