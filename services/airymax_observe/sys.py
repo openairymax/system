@@ -62,6 +62,11 @@
 # 判定者不把自己的结论当证据：排除名单（--exclude）里的单元两侧都不计。验收
 # 上报单元承载的是同一轮 TAP 的结论，把它算进证据就形成自指——它红过一次，
 # 同一次开机的后续每一轮都会再读到这条旧结论，真实根因因此被盖住。
+#
+# rpmdb 的公钥记录不是包。导入签名密钥时 rpm 会插入一条 gpg-pubkey 伪包，
+# 它的名字不随镜像交付清单走；装机快照在导入之前、之后各取一次，同一台机器
+# 就会凭空多出「一个包」，装机后第一次 dnf 操作即可复现（285H 实测）。两侧
+# 同等剔除：清单里的旧记录一并忽略，判据只对真实交付包负责。
 
 """AirymaxOS system inventory (J-31)."""
 
@@ -85,6 +90,9 @@ __all__ = [
 ]
 
 MANIFEST = "/etc/airymaxos-packages"
+
+# rpmdb 的公钥记录名。它是导入签名密钥的副产物，不是镜像交付的包。
+KEY_RECORD = "gpg-pubkey"
 
 STATE_OK = "ok"
 
@@ -391,16 +399,22 @@ def _norm(text: str) -> str:
     return _PID_WORD.sub("pid <pid>", text)
 
 
+def _pkg(name: str) -> bool:
+    """可交付的包名；rpmdb 的公钥记录不算包。"""
+    return name != KEY_RECORD
+
+
 def installed(text: str) -> tuple[str, ...]:
-    """`rpm -qa --qf '%{NAME}\\n'` 的包名集合。"""
+    """`rpm -qa --qf '%{NAME}\\n'` 的包名集合，剔除公钥记录。"""
     return tuple(sorted({line.strip() for line in text.splitlines()
-                         if line.strip()}))
+                         if line.strip() and _pkg(line.strip())}))
 
 
 def declared(text: str) -> tuple[str, ...]:
-    """镜像交付清单：一行一个包名，# 起注释，空行忽略。"""
+    """镜像交付清单：一行一个包名，# 起注释，空行与公钥记录忽略。"""
     return tuple(sorted({line.split()[0] for line in text.splitlines()
-                         if line.strip() and not line.lstrip().startswith("#")}))
+                         if line.strip() and not line.lstrip().startswith("#")
+                         and _pkg(line.split()[0])}))
 
 
 def diff(declared_names: tuple[str, ...],

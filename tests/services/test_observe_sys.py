@@ -228,6 +228,18 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(missing, ("ukui-session-manager",))
         self.assertEqual(extra, ())
 
+    def test_key_record_is_not_a_package(self) -> None:
+        # rpm 导入签名密钥时写入的 gpg-pubkey 是 rpmdb 记录，不是交付包；
+        # 计入漂移会让装机后第一次 dnf 操作把判据永久判红（285H 实测）
+        self.assertEqual(
+            osys.installed("gpg-pubkey\nairymaxos-system\n"),
+            ("airymaxos-system",),
+        )
+        self.assertEqual(
+            osys.declared("gpg-pubkey\nairymaxos-system\n"),
+            ("airymaxos-system",),
+        )
+
 
 class BudgetTest(unittest.TestCase):
     def test_group_counts_by_class(self) -> None:
