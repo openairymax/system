@@ -241,9 +241,77 @@ impl InputSource for Keys {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use intent::TraceId;
 
     use super::*;
+
+    /// 开一对伪终端：主端留在测试手里，从端作为被测的「控制终端」。
+    ///
+    /// 从端必须由测试自己另开一路描述符：`Term` 打开的是同一台终端，
+    /// 属性是全终端共享的，退出前后各读一次就是从端上的同一份真值。
+    fn slave_of() -> (rustix::fd::OwnedFd, rustix::fd::OwnedFd, PathBuf) {
+        let master = rustix::pty::openpt(
+            rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY,
+        )
+        .expect("开伪终端主端");
+        rustix::pty::grantpt(&master).expect("授权伪终端");
+        rustix::pty::unlockpt(&master).expect("解锁伪终端");
+        let name = rustix::pty::ptsname(&master, Vec::new()).expect("取从端路径");
+        let slave = rustix::fs::open(
+            name.as_c_str(),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY,
+            rustix::fs::Mode::empty(),
+        )
+        .expect("开从端");
+        (master, slave, PathBuf::from(name.to_string_lossy().into_owned()))
+    }
+
+    /// 属性指纹：四组标志逐位加全部控制字符，任何一项变化都会让指纹不同。
+    fn shape(attr: &Termios) -> String {
+        format!(
+            "{:08x}/{:08x}/{:08x}/{:08x}/{:?}",
+            attr.input_modes.bits(),
+            attr.output_modes.bits(),
+            attr.control_modes.bits(),
+            attr.local_modes.bits(),
+            attr.special_codes
+        )
+    }
+
+    /// AC-A2：会话正常结束（含信号退出，两者都只是把 `Term` 丢掉）后，
+    /// 控制终端属性必须与进入前逐项一致，后续 agetty 才能回显输入。
+    #[test]
+    fn a_finished_session_restores_the_terminal() {
+        let (_master, slave, path) = slave_of();
+        let before = tcgetattr(&slave).expect("读进入前属性");
+        {
+            let term = Term::at(&path).expect("切到 raw");
+            let raw = tcgetattr(&slave).expect("读 raw 属性");
+            assert!(
+                !raw.local_modes.contains(LocalModes::ICANON | LocalModes::ECHO),
+                "raw 必须关掉行缓冲与回显"
+            );
+            drop(term);
+        }
+        let after = tcgetattr(&slave).expect("读退出后属性");
+        assert_eq!(shape(&before), shape(&after), "退出后属性必须逐项复原");
+    }
+
+    /// AC-A2 的 panic 一路：异常展开时 Drop 仍要跑完，终端不得留在 raw。
+    #[test]
+    fn a_panic_restores_the_terminal() {
+        let (_master, slave, path) = slave_of();
+        let before = tcgetattr(&slave).expect("读进入前属性");
+        let unwound = std::panic::catch_unwind(|| {
+            let _term = Term::at(&path).expect("切到 raw");
+            panic!("会话中途 panic");
+        });
+        assert!(unwound.is_err(), "panic 必须展开");
+        let after = tcgetattr(&slave).expect("读退出后属性");
+        assert_eq!(shape(&before), shape(&after), "panic 展开后属性必须逐项复原");
+    }
 
     #[test]
     fn non_tty_reports_unavailable() {

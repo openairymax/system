@@ -27,6 +27,10 @@ name = "exec"
 path = "tests/exec/main.rs"
 
 [[test]]
+name = "exit"
+path = "tests/exit/main.rs"
+
+[[test]]
 name = "field"
 path = "tests/field/main.rs"
 
