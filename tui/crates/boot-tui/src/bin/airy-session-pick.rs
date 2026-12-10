@@ -117,7 +117,14 @@ fn announce(line: &str) {
 }
 
 /// 打开 tty1 并在原始终端里等一个键。
+///
+/// 窗口为 0 时立即取默认值：没有可等的时间，就不该为一次不会发生的读键
+/// 去改终端属性。无终端可用的机器（如无人值守或串口旁路）因此拿到的是
+/// 明确的 timeout，而不是被终端错误改写成另一条依据。
 fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
+    if secs == 0 {
+        return (fallback, "timeout");
+    }
     let mut tty = match open_tty() {
         Ok(tty) => tty,
         Err(_) => return (fallback, "no-tty"),
@@ -142,9 +149,6 @@ fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
 /// 倒计时与按键循环；每轮最多阻塞一秒，便于按秒重绘。
 fn wait_key(tty: &mut File, secs: u64, fallback: Choice) -> (Choice, &'static str) {
     draw_all(tty, secs, fallback);
-    if secs == 0 {
-        return (fallback, "timeout");
-    }
     let mut left = secs;
     loop {
         let mut fds = [rustix::event::PollFd::new(
