@@ -169,8 +169,10 @@ class ExitCase(FirstbootCase):
         res = self.run_fb()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.calls(), "")
-        self.assertEqual(
-            res.stdout, "[ 2/9 ] firstboot       note done=1\n"
+        self.assertRegex(
+            res.stdout,
+            r"^\[ 2/9 \] firstboot       \.\.\. +up=\d+s\n"
+            r"\[ 2/9 \] firstboot       note done=1\n$",
         )
 
     def test_ui_lib_missing(self) -> None:

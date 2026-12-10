@@ -20,9 +20,10 @@
 # 只是那一层还没装。因此缺载荷时按 note 报 target=absent 并照常落完成
 # 标记，由载荷包自己负责拉起 target，不以桩二进制冒充在位。
 #
-# 对外只打一行：本脚本是九阶段契约第 2 阶段「首启判定」的唯一实现，
-# 每台机器每次启动都出现该行（已完成时是 done=1 的 note），屏幕与
-# journal 由 ui.sh 同步落盘。分步结果落在同一行的键值里，不另起措辞。
+# 对外每次开机固定两行：起点行与结论行。本脚本是九阶段契约第 2 阶段
+# 「首启判定」的唯一实现，两条路径都从 ui_begin 起算——已完成时结论行是
+# done=1 的 note，未完成时是带分步键值的 ok 或 FAIL。缺起点行时屏幕上
+# 只有一条孤立结论，卡在标记检查前后的两种形态无法区分。
 #
 # 幂等语义：完成标记存在即视为已完成，重复执行不产生副作用。
 # capability 令牌由内核 airy_cap_derive.c 在 LSM 内部派生，无用户态
@@ -201,11 +202,11 @@ main()
 {
     local rc=0
 
+    ui_begin 首启判定
     if [ -e "$MARKER" ]; then
         ui_note 首启判定 done=1
         return 0
     fi
-    ui_begin 首启判定
     ensure_mid || { rc=$?; fail_step machine-id "${rc}"; return "${rc}"; }
     apply_sysctl || { rc=$?; fail_step sysctl "${rc}" "${SYSCTL_ERR// /_}"; return "${rc}"; }
     load_lsm || { rc=$?; fail_step lsm "${rc}"; return "${rc}"; }
