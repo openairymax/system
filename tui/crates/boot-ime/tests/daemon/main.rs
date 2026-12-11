@@ -110,6 +110,7 @@ impl Client {
 /// 收尾：监听套接字由守护线程持有，测试进程退出即释放。
 fn cleanup(path: &Path) {
     let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(boot_ime::daemon::dict_state(path));
 }
 
 #[test]
@@ -225,6 +226,11 @@ fn missing_dictionary_logs_no_dict_and_serves() {
     let mut client = Client::open(&path);
     client.send_frame(&Frame::new("s-n", 0, Msg::Open));
     assert_eq!(client.reply().outcome, Outcome::Idle);
+    assert_eq!(
+        std::fs::read_to_string(boot_ime::daemon::dict_state(&path)).expect("必有词典状态"),
+        "no-dict\n",
+        "状态栏要的是套接字旁的一行字，而不是 journal"
+    );
     client.send_frame(&Frame::key("s-n", 1, "n"));
     assert_eq!(
         client.reply().outcome,
@@ -254,6 +260,19 @@ fn missing_dictionary_logs_no_dict_and_serves() {
     drop(client);
     let _ = child.kill();
     let _ = child.wait();
+    cleanup(&path);
+}
+
+#[test]
+fn a_sound_dictionary_announces_ready() {
+    let path = socket("ready");
+    let daemon = Daemon::at(&path).expect("可监听");
+    daemon.announce(&dictionary()).expect("写词典状态");
+    assert_eq!(
+        std::fs::read_to_string(boot_ime::daemon::dict_state(&path)).expect("必有词典状态"),
+        "ready\n",
+        "词典可用时不能留旧状态，否则状态栏会误报 no-dict"
+    );
     cleanup(&path);
 }
 

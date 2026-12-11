@@ -9,8 +9,9 @@
 // 按 seq 重放未提交按键，因此这里的 seq 只递增、不回绕。
 //
 // 连接是惰性的：构造不碰 socket，首帧上屏的耗时与 IME 是否在跑无关。
-// 第一次真正用到输入法时才 probe，并把结果收敛为四态——
+// 第一次真正用到输入法时才 probe，并把结果收敛为五态——
 //   · Ready：open 得到 idle，后续请求照常收发；
+//   · NoDict：会话可用，但守护的词典缺失或校验不过，候选恒为空；
 //   · Missing：socket 不存在或无人监听，按键按普通字符继续走；
 //   · Slow：握手阶段对端接受连接却不在 READ_MS 内应答（会话尚未建立）；
 //   · Recovering：会话曾经建立，随后任何一次收发失败。
@@ -21,6 +22,11 @@
 // 探一次，守护恢复后自然回到 Ready。慢与缺失的阈值来自 boot-ime 的观测
 // 口径，本模块不重新发明数字。
 //
+// NoDict 不阻断收发：守护此时用空词典继续服务，组合照常推进、候选为空、
+// 提交不回填字母。这条结论守护只写 journal，帧又已冻结，因此它另在套接字
+// 旁留一行 `no-dict`（见 boot_ime::daemon::dict_state）；握手成功后再读，
+// 读到才算降级，文件缺席按正常处理——旧守护没留这一行，不能据此误报。
+//
 // 崩溃恢复靠一份未提交键环：组合期间的每个帧在发出前就进环，收到应答
 // 也不出环——守护可能在下一次应答前被杀，出环就丢了 preedit。提交或
 // 重置成功才清环。重连时先按 0 序号 open 新会话，再把环里的帧按原 seq
@@ -30,10 +36,11 @@
 // SSoT: 0.0.5 方案 §14.6；boot-ime/SPEC.md §5.2。
 // ===========================================================================
 
-//! 输入法客户端：惰性连接、四态降级、断连后按 seq 重放未提交键。
+//! 输入法客户端：惰性连接、五态降级、断连后按 seq 重放未提交键。
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use boot_ime::ipc::{self, Frame, Msg, REPLAY};
@@ -47,13 +54,15 @@ pub const CONNECT_MS: u64 = 50;
 /// 单次请求等待应答的毫秒数；超时按链路断处理，走重连重放。
 pub const READ_MS: u64 = 50;
 
-/// 客户端四态；任何非 Ready 状态都不阻断按键。
+/// 客户端五态；任何非 Ready 状态都不阻断按键。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// 尚未探测，或已关闭连接。
     Unknown,
     /// 已建立会话并可收发。
     Ready,
+    /// 会话可用，但词典缺失；组合照常，候选恒为空。
+    NoDict,
     /// socket 不存在或无人监听。
     Missing,
     /// 握手阶段对端无应答或应答与请求对不上。
@@ -67,24 +76,33 @@ impl State {
     pub fn word(self) -> Option<&'static str> {
         match self {
             Self::Unknown | Self::Ready => None,
+            Self::NoDict => Some("no-dict"),
             Self::Missing => Some("down"),
             Self::Slow => Some("slow"),
             Self::Recovering => Some("recovering"),
         }
     }
+
+    /// 会话能否收发；词典缺失仍要组合，只有真正没建链才挡。
+    fn usable(self) -> bool {
+        matches!(self, Self::Ready | Self::NoDict)
+    }
 }
 
-/// 输入法客户端；持有连接、最后一个已发送的序号与未提交键环。
+/// 输入法客户端；持有连接、词典状态地址与未提交键环。
 pub struct Ime {
     core: Client<State>,
+    dict: PathBuf,
     recall: VecDeque<Frame>,
     restored: Option<(u64, Outcome)>,
 }
 
 impl Ime {
-    /// 只记下地址与会话名，不做任何 I/O，也不解析环境变量。
+    /// 只记下地址、会话名与词典状态地址，不做任何 I/O，也不解析环境变量。
     pub fn new(path: impl Into<PathBuf>, session: impl Into<String>) -> Self {
+        let path = path.into();
         Self {
+            dict: boot_ime::daemon::dict_state(&path),
             core: Client::new(path, session, State::Unknown),
             recall: VecDeque::new(),
             restored: None,
@@ -111,7 +129,7 @@ impl Ime {
         }
         let before = self.core.state();
         let state = match self.open() {
-            Ok(()) => State::Ready,
+            Ok(()) => self.landed(),
             Err(state) => {
                 self.core.cut();
                 if before == State::Recovering {
@@ -122,6 +140,15 @@ impl Ime {
             }
         };
         self.core.mark(state)
+    }
+
+    /// 握手成功后的分档：守护留下 `no-dict` 就是词典降级，否则照常。
+    fn landed(&self) -> State {
+        if no_dict(&self.dict) {
+            State::NoDict
+        } else {
+            State::Ready
+        }
     }
 
     /// 送一个键；返回守护给出的组合结果，降级时为 `None`。
@@ -182,7 +209,7 @@ impl Ime {
     /// 消失，读超时则可能是对端已死或卡住，客户端无从区分；保留连接会让
     /// 这次按键静默丢失，重连重放才能把组合补回来。
     fn request(&mut self, msg: Msg, key: Option<String>, index: Option<u8>) -> Option<Outcome> {
-        if self.probe() != State::Ready {
+        if !self.probe().usable() {
             return None;
         }
         let seq = self.core.next();
@@ -220,7 +247,7 @@ impl Ime {
         self.core.cut();
         self.core.mark(State::Recovering);
         self.restored = None;
-        if self.probe() != State::Ready {
+        if !self.probe().usable() {
             return None;
         }
         match self.restored.take() {
@@ -269,6 +296,11 @@ fn grade(trouble: Trouble) -> State {
         Trouble::Missing => State::Missing,
         Trouble::Slow => State::Slow,
     }
+}
+
+/// 守护是否写下词典缺失；文件缺席按正常处理（旧守护没有这一行）。
+fn no_dict(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| text.trim() == "no-dict")
 }
 
 #[cfg(test)]
@@ -417,9 +449,36 @@ mod tests {
     fn status_words_cover_each_degraded_state() {
         assert_eq!(State::Unknown.word(), None);
         assert_eq!(State::Ready.word(), None);
+        assert_eq!(State::NoDict.word(), Some("no-dict"));
         assert_eq!(State::Missing.word(), Some("down"));
         assert_eq!(State::Slow.word(), Some("slow"));
         assert_eq!(State::Recovering.word(), Some("recovering"));
+    }
+
+    /// 守护写下 no-dict 时：状态词显式可见，会话照常收发。
+    #[test]
+    fn a_dictless_daemon_is_named_and_keeps_serving() {
+        let path = sock("nodict");
+        let listener = UnixListener::bind(&path).expect("可监听");
+        let state = boot_ime::daemon::dict_state(&path);
+        std::fs::write(&state, "no-dict\n").expect("可写词典状态");
+        let server = serve(listener);
+        let mut ime = Ime::new(&path, "s-5");
+        assert_eq!(ime.probe(), State::NoDict);
+        assert_eq!(ime.status(), Some("no-dict"));
+        assert_eq!(
+            ime.key("z"),
+            Some(Outcome::Composing {
+                keys: "z".to_string(),
+                candidates: vec!["中".to_string()],
+                picked: 0,
+            }),
+            "词典缺失只是没有候选，收发不得被挡"
+        );
+        ime.close();
+        server.join().expect("假守护退出");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&state);
     }
 
     /// 守护被杀后：组合先落 recovering，重连时按原 seq 重放，字母不丢不重。

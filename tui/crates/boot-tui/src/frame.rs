@@ -107,6 +107,12 @@ pub struct App {
     exec: Option<&'static str>,
     confirm: Option<Confirm>,
     asks: VecDeque<(String, String)>,
+    /// 上一份读成功的状态面与取数时刻；读取失败时据它算 stale 秒数。
+    snapshot: Option<(Face, Instant)>,
+    /// 状态面已是旧快照时的秒数；有新鲜快照或首次失败为 `None`。
+    stale: Option<u64>,
+    /// 注入计数不可读时的状态词，与状态面同一批到达。
+    inject: Option<&'static str>,
 }
 
 /// 语音降级词对应的可执行说明；词由输入层裁定，界面只补一句人能照着做的解释。
@@ -149,6 +155,9 @@ impl App {
             exec: None,
             confirm: None,
             asks: VecDeque::new(),
+            snapshot: None,
+            stale: None,
+            inject: None,
         };
         app.record(Role::System, READY);
         app.scroll.push(String::new());
@@ -157,8 +166,10 @@ impl App {
         app
     }
 
-    /// 收下状态面并重排。
+    /// 收下状态面并重排；读失败时沿用上一份成功快照。
     pub fn set_face(&mut self, face: Face) {
+        let face = self.settle(face);
+        self.inject = face.inject;
         self.scroll.push(String::new());
         self.record(Role::System, "状态面");
         self.record(Role::System, face.probe.line());
@@ -169,6 +180,29 @@ impl App {
             self.record(Role::System, line);
         }
         self.grid.touch_all();
+    }
+
+    /// 失败读数换成上一份成功快照并记下秒数；首次失败没有快照，照实写错误。
+    fn settle(&mut self, face: Face) -> Face {
+        if face.reached {
+            self.snapshot = Some((face.clone(), Instant::now()));
+            self.stale = None;
+            return face;
+        }
+        let Some((prior, at)) = self.snapshot.clone() else {
+            self.stale = None;
+            return face;
+        };
+        let secs = at.elapsed().as_secs();
+        self.stale = Some(secs);
+        self.record(
+            Role::System,
+            format!(
+                "状态面读取失败：{}（沿用 {} 秒前的快照）",
+                face.probe.text, secs
+            ),
+        );
+        prior
     }
 
     /// 上次会话未正常结束时，把结论写进会话流。
@@ -649,9 +683,10 @@ impl App {
 
     /// 收下输入法的降级状态；就绪传 `None`。
     ///
-    /// 取值是客户端给出的三个词之一（`down` / `slow` / `recovering`）。
-    /// 键入不产字是 IME 退出后的既定行为，状态栏必须同时给出原因，用户
-    /// 才知道该等一等还是该直通。
+    /// 取值是客户端给出的四个词之一（`down` / `slow` / `recovering` /
+    /// `no-dict`）。键入不产字是 IME 退出后的既定行为，状态栏必须同时给出
+    /// 原因，用户才知道该等一等还是该直通；`no-dict` 说明会话通着、只是
+    /// 没有词典，组合照常而候选为空。
     pub fn set_ime(&mut self, status: Option<&'static str>) {
         if status == self.ime {
             return;
@@ -814,7 +849,8 @@ impl App {
         );
     }
 
-    /// 状态栏文字随慢帧与回看位置切换，语音与执行链路降级时各追一词。
+    /// 状态栏文字随慢帧与回看位置切换；语音、输入法、状态面与注入计数的
+    /// 降级各追一词。
     /// 状态栏一行：降级词打头，键位提示垫后。
     ///
     /// 最窄终端放不下整行时，被裁的只能是尾部的提示——降级词若被裁掉，
@@ -839,6 +875,12 @@ impl App {
         }
         if let Some(word) = self.ime {
             foot.push_str(&format!("ime={word} · "));
+        }
+        if let Some(word) = self.inject {
+            foot.push_str(&format!("inject={word} · "));
+        }
+        if let Some(secs) = self.stale {
+            foot.push_str(&format!("probe=stale:{secs} · "));
         }
         foot.push_str(&base);
         foot
@@ -1103,6 +1145,40 @@ mod tests {
         String::from_utf8_lossy(app.bytes()).into_owned()
     }
 
+    /// 一份读成功的状态面。
+    fn ok_face() -> Face {
+        Face {
+            probe: Item {
+                name: "探针",
+                text: "ok".to_owned(),
+            },
+            rt: Item {
+                name: "实时",
+                text: "ok".to_owned(),
+            },
+            trace: View::failed("未安装"),
+            reached: true,
+            inject: None,
+        }
+    }
+
+    /// 一份读空的状态面：探针项就是错误原文。
+    fn lost_face() -> Face {
+        Face {
+            probe: Item {
+                name: "探针",
+                text: "读取超时".to_owned(),
+            },
+            rt: Item {
+                name: "实时",
+                text: "读取超时".to_owned(),
+            },
+            trace: View::failed("读取超时"),
+            reached: false,
+            inject: None,
+        }
+    }
+
     #[test]
     fn the_first_frame_draws_the_title() {
         let mut app = app();
@@ -1194,6 +1270,63 @@ mod tests {
     }
 
     #[test]
+    fn a_dictless_ime_is_visible_and_clearable() {
+        let mut app = App::new(80, 24);
+        app.draw();
+        app.set_ime(Some("no-dict"));
+        app.draw();
+        assert!(text(&app).contains("ime=no-dict"));
+        app.set_ime(None);
+        app.draw();
+        assert!(!text(&app).contains("ime="));
+    }
+
+    #[test]
+    fn a_lost_injection_count_is_visible() {
+        let mut app = App::new(80, 24);
+        app.draw();
+        let mut face = ok_face();
+        face.inject = Some("unknown");
+        app.set_face(face);
+        app.draw();
+        assert!(text(&app).contains("inject=unknown"));
+    }
+
+    /// 先成功再失败：状态栏标出秒数，面板仍是上一份快照。
+    #[test]
+    fn a_failed_probe_marks_the_snapshot_stale() {
+        let mut app = App::new(80, 24);
+        app.draw();
+        app.set_face(ok_face());
+        app.draw();
+        assert!(!text(&app).contains("probe=stale:"));
+        app.set_face(lost_face());
+        app.draw();
+        let screen = text(&app);
+        assert!(screen.contains("probe=stale:"), "{screen}");
+        let secs: String = screen
+            .split("probe=stale:")
+            .nth(1)
+            .expect("有 stale 标记")
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        assert!(!secs.is_empty(), "必须带整秒数：{screen}");
+    }
+
+    /// 第一次就读不到：没有快照可沿用，照实把错误写进状态面。
+    #[test]
+    fn a_first_failed_probe_shows_the_error() {
+        let mut app = App::new(80, 24);
+        app.draw();
+        app.set_face(lost_face());
+        app.draw();
+        let screen = text(&app);
+        assert!(!screen.contains("probe=stale:"), "{screen}");
+        assert!(screen.contains("读取超时"), "{screen}");
+    }
+
+    #[test]
     fn a_small_terminal_shows_one_line() {
         let mut app = App::new(MIN_COLS - 4, MIN_ROWS - 2);
         app.draw();
@@ -1203,17 +1336,7 @@ mod tests {
     #[test]
     fn paging_up_and_end_move_the_view() {
         let mut app = app();
-        let face = || Face {
-            probe: Item {
-                name: "探针",
-                text: "ok".to_owned(),
-            },
-            rt: Item {
-                name: "实时",
-                text: "ok".to_owned(),
-            },
-            trace: View::failed("未安装"),
-        };
+        let face = ok_face;
         for _ in 0..5 {
             app.set_face(face());
         }

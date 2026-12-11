@@ -6,7 +6,8 @@
 // 只做三件事：读选项、装载词典、把监听交给 daemon 模块。词典读不到或校验
 // 不过时按 §14.6 打一次 `ime=no-dict`，用空词典继续服务——按键仍可组合，
 // 候选为空，提交为空操作且不回填字母；「是否放行输入」由界面决定，不在这里
-// 假装词典可用。
+// 假装词典可用。启动后再把同一结论写到套接字旁的词典状态文件，状态栏才
+// 有据可认，不必去读 journal。
 //
 // 套接字路径已存在时直接失败，不接管别人的监听。系统单元用
 // RuntimeDirectory 管理 /run/airy，正常停止会把残留套接字一起清掉。
@@ -94,6 +95,9 @@ fn main() -> ExitCode {
         options.socket.display(),
         dict.len()
     );
+    if let Err(error) = daemon.announce(&dict) {
+        eprintln!("AIRYMAX-IME status error={error}");
+    }
     match daemon.serve(Arc::new(dict)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

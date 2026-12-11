@@ -17,7 +17,9 @@
 //
 // 状态串按 §14.6：词典缺失在启动时打一次 `ime=no-dict`；单次按键处理超过
 // SLOW_MS 打 `ime=slow`，两者都不改变结果。守护进程自身的启动与拒绝走
-// `AIRYMAX-IME` 前缀，便于在 journal 里与状态栏串区分。
+// `AIRYMAX-IME` 前缀，便于在 journal 里与状态栏串区分。`ime=no-dict` 另写
+// 一份到套接字旁的词典状态文件（[`dict_state`]）：journal 只有 root 能翻，
+// 会话状态栏要的是同一次开机里可读的一行字。
 //
 // 绑定撞上 EADDRINUSE 时不按「路径存在即失败」处理：崩溃或被杀留下的套接字
 // 文件会让重启一直卡在这里，被 start-limit 打进 failed。这里用一次 connect
@@ -29,6 +31,7 @@
 
 //! socket 生命周期与按连接会话。
 
+use std::fs;
 use std::io::{self, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -67,6 +70,18 @@ impl Daemon {
         &self.path
     }
 
+    /// 把本次装载的词典状态写到套接字旁，供会话状态栏识别 `ime=no-dict`。
+    ///
+    /// 这条降级原本只写在 journal 里，界面读不到；套接字旁留一行字，
+    /// 不改动任何线上帧，也不要求客户端去读进程的日志。
+    pub fn announce(&self, dict: &Dictionary) -> io::Result<()> {
+        let path = dict_state(&self.path);
+        let temp = path.with_extension("new");
+        let word = if dict.is_empty() { "no-dict" } else { "ready" };
+        fs::write(&temp, format!("{word}\n"))?;
+        fs::rename(&temp, &path)
+    }
+
     /// 接受连接直到监听套接字出错；每个连接交给独立线程。
     pub fn serve(&self, dict: Arc<Dictionary>) -> io::Result<()> {
         loop {
@@ -83,6 +98,11 @@ impl Daemon {
             }
         }
     }
+}
+
+/// 词典状态文件：与套接字同目录，客户端据此认出 `ime=no-dict`。
+pub fn dict_state(socket: &Path) -> PathBuf {
+    socket.with_extension("dict")
 }
 
 /// 服务一条连接：首帧必须是 `open`，之后逐帧推进并写回应答。

@@ -18,6 +18,11 @@
 // 起进程在主线程之外：探针在异常机器上可能长时间不回，帧循环不能跟着
 // 停摆。结果通过通道回传，读到之前状态面显示「读取中」。
 //
+// 读失败时不能把上一屏数据当成新结论：`reached` 为假，帧循环据此沿用上
+// 一份成功快照，并在状态栏标出 `probe=stale:<秒>`；只有第一次就失败、还
+// 没有快照可标时，才把错误原文留在状态面。注入计数（`cap_used` /
+// `stc_total`）缺失时单列 `inject=unknown`——矩阵要求这一格一直可见。
+//
 // SSoT: 0.0.5 方案 §2.3 四个冻结契约、§14 状态面。
 // ===========================================================================
 
@@ -26,7 +31,7 @@
 use std::io;
 use std::process::Command;
 
-use airy_adapters::probe::{Report, State};
+use airy_adapters::probe::{Report, State, Stats};
 use airy_adapters::rtcap::{Flag, Grade, Matrix};
 use intent::Refusal;
 
@@ -57,15 +62,29 @@ pub struct Face {
     pub rt: Item,
     /// 追踪事件的逐条轨迹。
     pub trace: View,
+    /// 探针是否读成功；失败时 `probe` 是错误文本。
+    pub reached: bool,
+    /// 注入计数读不到时的状态词；读得到为 `None`。
+    pub inject: Option<&'static str>,
+}
+
+/// 探针一格的读数：摘要、轨迹、注入计数与成败一起回传。
+struct Probe {
+    item: Item,
+    trace: View,
+    inject: Option<&'static str>,
+    reached: bool,
 }
 
 /// 读取两条状态与轨迹；各自失败互不影响。
 pub fn read() -> Face {
-    let (probe, trace) = probe_face();
+    let probe = probe_face();
     Face {
-        probe,
+        probe: probe.item,
         rt: item("实时", rt_text()),
-        trace,
+        trace: probe.trace,
+        reached: probe.reached,
+        inject: probe.inject,
     }
 }
 
@@ -82,6 +101,8 @@ pub fn failed(why: &str) -> Face {
             text: text.clone(),
         },
         trace: View::failed(&text),
+        reached: false,
+        inject: None,
     }
 }
 
@@ -97,23 +118,38 @@ fn item(name: &'static str, outcome: Result<String, Refusal>) -> Item {
 }
 
 /// 取证面摘要与轨迹；一次解析同时喂给两者。
-fn probe_face() -> (Item, View) {
+fn probe_face() -> Probe {
     match run("airy-probe", &["status", "--json"]).and_then(|raw| Report::parse(&raw)) {
-        Ok(report) => (
-            Item {
+        Ok(report) => Probe {
+            item: Item {
                 name: "探针",
                 text: probe_text(&report),
             },
-            View::of(&report.events),
-        ),
-        Err(err) => (
-            Item {
+            trace: View::of(&report.events),
+            inject: inject_word(&report.stats),
+            reached: true,
+        },
+        Err(err) => Probe {
+            item: Item {
                 name: "探针",
                 text: err.detail().to_owned(),
             },
-            View::failed(err.detail()),
-        ),
+            trace: View::failed(err.detail()),
+            inject: None,
+            reached: false,
+        },
     }
+}
+
+/// 注入计数读不到时的状态词；读得到就不占位。
+///
+/// 两处静态计数任一缺失即算不可读——零是合法读数，不能用零冒充缺失。
+/// 这一格不进摘要行而是单列在状态栏，矩阵要求它长期可见。
+fn inject_word(stats: &Stats) -> Option<&'static str> {
+    if stats.cap_used.is_some() && stats.stc_total.is_some() {
+        return None;
+    }
+    Some("unknown")
 }
 
 /// 取证面摘要。
@@ -198,10 +234,11 @@ fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{grade_word, item, probe_word, run, yes_no};
-    use airy_adapters::probe::State;
+    use super::{grade_word, inject_word, item, probe_word, run, yes_no};
+    use airy_adapters::probe::{Avail, State, Stats};
     use airy_adapters::rtcap::Grade;
     use intent::Refusal;
+    use std::collections::BTreeMap;
 
     #[test]
     fn a_failed_read_becomes_text_instead_of_vanishing() {
@@ -227,6 +264,27 @@ mod tests {
     fn yes_and_no_stay_short() {
         assert_eq!(yes_no(true), "是");
         assert_eq!(yes_no(false), "否");
+    }
+
+    /// 两处静态计数齐全时不占位；任一缺失都给 unknown，零不算缺失。
+    #[test]
+    fn a_lost_injection_count_is_named() {
+        assert_eq!(inject_word(&counts(Some(7), Some(0))), None);
+        assert_eq!(inject_word(&counts(None, Some(12))), Some("unknown"));
+        assert_eq!(inject_word(&counts(Some(3), None)), Some("unknown"));
+        assert_eq!(inject_word(&counts(None, None)), Some("unknown"));
+    }
+
+    /// 一份静态计数；`None` 表示节点缺失或读不出来。
+    fn counts(cap: Option<u64>, total: Option<u64>) -> Stats {
+        Stats {
+            cap_used: cap,
+            stc_total: total,
+            stc_policies: BTreeMap::new(),
+            policy: Avail::Readable,
+            policy_reason: None,
+            tables: Vec::new(),
+        }
     }
 
     #[test]
