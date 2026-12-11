@@ -25,7 +25,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use boot_tui::display::Display;
-use boot_tui::input::Keys;
+use boot_tui::frame::App;
+use boot_tui::input::{Api, Keys};
 use boot_tui::runtime::{self, Wires};
 use rustix::fd::OwnedFd;
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
@@ -117,24 +118,16 @@ fn run() -> Result<(), String> {
     wires.attach(&mut app);
     let mut api = None;
 
-    let steady = sample(
-        &master,
-        &mut app,
-        &mut keys,
-        &mut api,
-        &mut display,
-        &wires,
-        false,
-    );
-    let paint = sample(
-        &master,
-        &mut app,
-        &mut keys,
-        &mut api,
-        &mut display,
-        &wires,
-        true,
-    );
+    let mut stage = Stage {
+        master: &master,
+        app: &mut app,
+        keys: &mut keys,
+        api: &mut api,
+        display: &mut display,
+        wires: &wires,
+    };
+    let steady = stage.sample(false);
+    let paint = stage.sample(true);
 
     println!(
         "帧分配：稳态 {} 帧 申请 {} 次 {} B；重绘 {} 帧 单帧上限 {} B",
@@ -155,32 +148,36 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// 取一类样本：返回（帧数、申请次数、单帧最大申请字节）。
-fn sample(
-    master: &OwnedFd,
-    app: &mut boot_tui::frame::App,
-    keys: &mut Keys,
-    api: &mut Option<boot_tui::input::Api>,
-    display: &mut Display,
-    wires: &Wires,
-    repaint: bool,
-) -> (usize, usize, usize) {
-    let (mut calls, mut most) = (0usize, 0usize);
-    for at in 0..WARMUP + FRAMES {
-        if repaint {
-            rustix::io::write(master, F5).expect("可写按键序列");
+/// 一帧所需的全部把手；两类样本只差 `repaint` 一个开关。
+struct Stage<'a> {
+    master: &'a OwnedFd,
+    app: &'a mut App,
+    keys: &'a mut Keys,
+    api: &'a mut Option<Api>,
+    display: &'a mut Display,
+    wires: &'a Wires,
+}
+
+impl Stage<'_> {
+    /// 取一类样本：返回（帧数、申请次数、单帧最大申请字节）。
+    fn sample(&mut self, repaint: bool) -> (usize, usize, usize) {
+        let (mut calls, mut most) = (0usize, 0usize);
+        for at in 0..WARMUP + FRAMES {
+            if repaint {
+                rustix::io::write(self.master, F5).expect("可写按键序列");
+            }
+            BYTES.store(0, Ordering::Relaxed);
+            CALLS.store(0, Ordering::Relaxed);
+            runtime::frame(self.app, self.keys, self.api, self.display, self.wires).expect("一帧");
+            if at >= WARMUP {
+                let bytes = BYTES.load(Ordering::Relaxed);
+                calls += CALLS.load(Ordering::Relaxed);
+                most = most.max(bytes);
+            }
+            take(self.master);
         }
-        BYTES.store(0, Ordering::Relaxed);
-        CALLS.store(0, Ordering::Relaxed);
-        runtime::frame(app, keys, api, display, wires).expect("一帧");
-        if at >= WARMUP {
-            let bytes = BYTES.load(Ordering::Relaxed);
-            calls += CALLS.load(Ordering::Relaxed);
-            most = most.max(bytes);
-        }
-        take(master);
+        (FRAMES, calls, most)
     }
-    (FRAMES, calls, most)
 }
 
 /// 开一对伪终端并把窗口定成 85×24；主端非阻塞。
