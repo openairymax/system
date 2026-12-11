@@ -23,17 +23,14 @@
 use intent::{Intent, PayloadKind, SessionMode, SourceKind, TraceId, SCHEMA};
 use serde_json::Value;
 
-/// 契约 §17.19.11 的通道属性：四路可以各自不同，恰好这六个键。
-const EXEMPT: [&str; 6] = [
-    "source",
-    "trust",
-    "principal",
-    "trace_id",
-    "ts",
-    "session.id",
-];
+/// 契约 §17.19.11 的通道属性：四路可以各自不同。判据写六个名字，落到线
+/// 上恰好是五条路径——`principal` 在契约里位于 `trust` 之下，随整块豁免。
+const EXEMPT: [&str; 5] = ["source", "trust", "trace_id", "ts", "session.id"];
 
-/// 一条通道的元数据；六个键的取值逐路不同。
+/// `trust` 之下的 `principal` 与 `level` 同属通道自身，单独钉住防止漏掉。
+const NESTED: &str = "trust.principal";
+
+/// 一条通道的元数据；六项取值逐路不同。
 struct Route {
     trace: &'static str,
     ts: &'static str,
@@ -166,26 +163,24 @@ fn four_envelopes_parse_and_pass_the_gate() {
     }
 }
 
-/// 判据：豁免集合恰好是这六个通道属性——清单逐字钉住，六个键都在契约
-/// 里真实存在，移除后只剩 schema、payload、constraints 与 session.mode。
+/// 判据：豁免集合恰好是这六个通道属性——判据里的六个名字、线上五条路径
+/// 逐字钉住，`trust.principal` 也在其中；移除后只剩 schema、payload、
+/// constraints 与 session.mode。
 #[test]
 fn the_exemption_is_exactly_the_six_channel_attributes() {
     assert_eq!(
         EXEMPT,
-        [
-            "source",
-            "trust",
-            "principal",
-            "trace_id",
-            "ts",
-            "session.id"
-        ],
-        "多一个或少一个键都会改变四路的比对范围"
+        ["source", "trust", "trace_id", "ts", "session.id"],
+        "多一条或少一条路径都会改变四路的比对范围"
     );
     let raw: Value = serde_json::from_str(&line(&ROUTES[0])).expect("必须是合法 JSON");
     for key in EXEMPT {
         assert!(find(&raw, key).is_some(), "{key} 必须真实存在于契约里");
     }
+    assert!(
+        find(&raw, NESTED).is_some(),
+        "principal 必须在 trust 之下，否则豁免口径落空"
+    );
     let left = strip(raw);
     let object = left.as_object().expect("意图必须是对象");
     let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
