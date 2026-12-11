@@ -1,108 +1,201 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
 // SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 // ===========================================================================
-// 四路同语义输入的逐字段比对（AC-B5）
+// 四路同语义输入的契约形状（AC-B5、KD-15）
 //
-// 键盘、语音、外接 API 与批处理四条通路各自携带不同的来源与信任元数据，
-// 但同一句话归一之后必须得到同一份意图。本组用例只走公开面：解析四条
-// `airy.intent/1`，移除 source、trust、principal、trace_id、ts 与
-// session.id，其余字段必须逐字段相等；同时断言被移除的元数据确实不同，
-// 避免四路退化成同一行输入的自证。
+// 本文件只做契约侧的形状检查，不再把同一份 `format!` 模板复制四遍再去
+// 做等值循环——那只能证明模板等于模板：
+//   1. 四条 `airy.intent/1` 都必须可解析、通过接入侧预检，且载着同一份
+//      文本载荷、同一会话模式与同一组约束；
+//   2. 允许逐路不同的键恰好是 §17.19.11 列出的六个通道属性（source、
+//      trust、principal、trace_id、ts、session.id）；去掉它们之后只剩
+//      schema、payload、constraints 与 session.mode。
+//
+// 真正驱动四条通道（Decoder + 输入法、Reply::heard、真 socket、逐行读取
+// 器）并逐字段比较语义三字段的用例在 boot-tui 的 parity 测试里：本 crate
+// 不认识适配器，也不应为比对而反向依赖它们。
+//
+// SSoT: 0.0.5 方案 §17.19.11；30-interfaces/11-input-ingress.md §2.1、§4.1、§9。
 // ===========================================================================
 
-//! 四路同语义输入的逐字段比对。
+//! 四路同语义输入的契约形状检查。
 
-use intent::Intent;
+use intent::{Intent, PayloadKind, SessionMode, SourceKind, TraceId, SCHEMA};
 use serde_json::Value;
 
-/// 四条通路的元数据；trace、ts 与 session.id 各自不同。
-const ROUTES: [(&str, &str, &str, &str, &str, &str); 4] = [
-    (
-        "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40",
-        "2026-11-19T10:00:00+08:00",
-        "keyboard",
-        "T0",
-        "console",
-        "s-key",
-    ),
-    (
-        "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b41",
-        "2026-11-19T10:00:01+08:00",
-        "voice",
-        "T0",
-        "console",
-        "s-voice",
-    ),
-    (
-        "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b42",
-        "2026-11-19T10:00:02+08:00",
-        "api",
-        "T1",
-        "uid:1000",
-        "s-api",
-    ),
-    (
-        "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b43",
-        "2026-11-19T10:00:03+08:00",
-        "batch",
-        "T3",
-        "svc:batch",
-        "s-batch",
-    ),
+/// 契约 §17.19.11 的通道属性：四路可以各自不同，恰好这六个键。
+const EXEMPT: [&str; 6] = [
+    "source",
+    "trust",
+    "principal",
+    "trace_id",
+    "ts",
+    "session.id",
 ];
 
+/// 一条通道的元数据；六个键的取值逐路不同。
+struct Route {
+    trace: &'static str,
+    ts: &'static str,
+    kind: &'static str,
+    level: &'static str,
+    principal: &'static str,
+    session: &'static str,
+}
+
+const ROUTES: [Route; 4] = [
+    Route {
+        trace: "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b40",
+        ts: "2026-11-19T10:00:00+08:00",
+        kind: "keyboard",
+        level: "T0",
+        principal: "console",
+        session: "s-key",
+    },
+    Route {
+        trace: "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b41",
+        ts: "2026-11-19T10:00:01+08:00",
+        kind: "voice",
+        level: "T0",
+        principal: "console",
+        session: "s-voice",
+    },
+    Route {
+        trace: "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b42",
+        ts: "2026-11-19T10:00:02+08:00",
+        kind: "api",
+        level: "T1",
+        principal: "uid:1000",
+        session: "s-api",
+    },
+    Route {
+        trace: "9f2c1b7e4d6a4c0e8b3f5a1d2c7e9b43",
+        ts: "2026-11-19T10:00:03+08:00",
+        kind: "batch",
+        level: "T3",
+        principal: "svc:batch",
+        session: "s-batch",
+    },
+];
+
+/// 四路共用的文本载荷；也是同一句话归一后应有的值。
+const UTTERANCE: &str = "查看磁盘使用情况";
+
 /// 构造一行 `airy.intent/1`；载荷与约束四条路完全一致。
-fn line(route: (&str, &str, &str, &str, &str, &str)) -> String {
-    let (trace, ts, kind, level, principal, id) = route;
+fn line(route: &Route) -> String {
     format!(
         concat!(
             r#"{{"schema":"airy.intent/1","trace_id":"{trace}","ts":"{ts}","#,
             r#""source":{{"kind":"{kind}","device":"local"}},"#,
             r#""trust":{{"level":"{level}","principal":"{principal}"}},"#,
             r#""session":{{"mode":"tui","id":"{id}"}},"#,
-            r#""payload":{{"kind":"text","text":"查看磁盘使用情况","lang":"zh-CN"}},"#,
+            r#""payload":{{"kind":"text","text":"{text}","lang":"zh-CN"}},"#,
             r#""constraints":{{"deadline_ms":5000,"deny":["disk.format"]}}}}"#,
         ),
-        trace = trace,
-        ts = ts,
-        kind = kind,
-        level = level,
-        principal = principal,
-        id = id,
+        trace = route.trace,
+        ts = route.ts,
+        kind = route.kind,
+        level = route.level,
+        principal = route.principal,
+        id = route.session,
+        text = UTTERANCE,
     )
 }
 
-/// 移除契约允许不同的元数据，只留可比的语义字段。
-fn strip(text: &str) -> Value {
-    let mut value: Value = serde_json::from_str(text).expect("必须是合法 JSON");
-    if let Some(map) = value.as_object_mut() {
-        for key in ["source", "trust", "trace_id", "ts"] {
-            map.remove(key);
-        }
-        if let Some(session) = map.get_mut("session").and_then(Value::as_object_mut) {
-            session.remove("id");
+/// 按点分路径取字段；豁免清单里的每条路径都必须能在契约文本里找到。
+fn find<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(value, |at, part| at.get(part))
+}
+
+/// 去掉通道属性，只留契约要求在四路之间保持一致的字段。
+fn strip(mut value: Value) -> Value {
+    for key in EXEMPT {
+        let mut parts = key.split('.');
+        let head = parts.next().expect("键名非空");
+        match parts.next() {
+            None => {
+                if let Some(map) = value.as_object_mut() {
+                    map.remove(head);
+                }
+            }
+            Some(tail) => {
+                if let Some(map) = value.get_mut(head).and_then(Value::as_object_mut) {
+                    map.remove(tail);
+                }
+            }
         }
     }
     value
 }
 
+/// 判据：四条通道的行都可解析、都通过预检，且载着同一份文本载荷、
+/// 同一会话模式与同一组约束。
 #[test]
-fn routes_agree() {
-    let mut raw = Vec::new();
-    let mut norm = Vec::new();
-    for route in ROUTES {
-        let text = line(route);
-        let intent: Intent = serde_json::from_str(&text).expect("四路都必须可解析");
+fn four_envelopes_parse_and_pass_the_gate() {
+    let mut kinds = Vec::new();
+    let mut traces = Vec::new();
+    for route in &ROUTES {
+        let intent: Intent = serde_json::from_str(&line(route)).expect("四路都必须可解析");
         intent.check().expect("四路都必须通过预检");
-        raw.push(serde_json::from_str::<Value>(&text).expect("必须是合法 JSON"));
-        norm.push(strip(&text));
+        assert_eq!(intent.schema, SCHEMA, "契约标识必须是 airy.intent/1");
+        assert_eq!(intent.payload.kind, PayloadKind::Text);
+        assert_eq!(intent.payload.text.as_deref(), Some(UTTERANCE));
+        assert_eq!(intent.payload.lang, "zh-CN");
+        assert_eq!(intent.session.mode, SessionMode::Tui);
+        assert_eq!(intent.constraints.deadline_ms, Some(5000));
+        assert_eq!(intent.constraints.deny, ["disk.format"]);
+        assert!(intent.constraints.allow.is_none(), "缺省不设白名单");
+        assert_eq!(intent.trace_id.to_hex().len(), TraceId::HEX_LEN);
+        kinds.push(intent.source.kind);
+        traces.push(intent.trace_id);
     }
-    for pair in raw.windows(2) {
-        assert_ne!(pair[0], pair[1], "四路的元数据必须各自不同");
+    assert_eq!(
+        kinds,
+        [
+            SourceKind::Key,
+            SourceKind::Voice,
+            SourceKind::Api,
+            SourceKind::Batch
+        ],
+        "四路各是各的来源"
+    );
+    for (at, trace) in traces.iter().enumerate() {
+        for other in &traces[at + 1..] {
+            assert_ne!(trace, other, "追踪号必须互异");
+        }
     }
-    for pair in norm.windows(2) {
-        assert_eq!(pair[0], pair[1], "除元数据外必须逐字段一致");
+}
+
+/// 判据：豁免集合恰好是这六个通道属性——清单逐字钉住，六个键都在契约
+/// 里真实存在，移除后只剩 schema、payload、constraints 与 session.mode。
+#[test]
+fn the_exemption_is_exactly_the_six_channel_attributes() {
+    assert_eq!(
+        EXEMPT,
+        [
+            "source",
+            "trust",
+            "principal",
+            "trace_id",
+            "ts",
+            "session.id"
+        ],
+        "多一个或少一个键都会改变四路的比对范围"
+    );
+    let raw: Value = serde_json::from_str(&line(&ROUTES[0])).expect("必须是合法 JSON");
+    for key in EXEMPT {
+        assert!(find(&raw, key).is_some(), "{key} 必须真实存在于契约里");
     }
-    assert_eq!(norm[0]["session"]["mode"], "tui", "会话模式不在豁免之列");
-    assert_eq!(norm[0]["schema"], "airy.intent/1", "契约标识必须保留");
+    let left = strip(raw);
+    let object = left.as_object().expect("意图必须是对象");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["constraints", "payload", "schema", "session"]);
+    let session: Vec<&str> = left["session"]
+        .as_object()
+        .expect("会话必须是对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(session, ["mode"], "session.id 在豁免之列，mode 不在");
 }

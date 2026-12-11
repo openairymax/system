@@ -42,6 +42,10 @@ path = "tests/frame_budget.rs"
 name = "matrix"
 path = "tests/matrix/main.rs"
 
+[[test]]
+name = "parity"
+path = "tests/parity/main.rs"
+
 [[bench]]
 name = "frame"
 harness = false
