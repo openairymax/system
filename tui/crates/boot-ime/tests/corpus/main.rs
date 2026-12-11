@@ -4,8 +4,8 @@
 // V-03 中文输入语料回归（QG-09）
 //
 // 词典来源：crate 内的 data/words.tsv（64,867 词条，已登记在
-// tui/assets.ledger）。测试用 include_str! 读入这份真实词表，就地构建并
-// 加载成 AIRYIME1 词典，不再另造一份只为语料服务的小词表。
+// tui/assets.ledger）。守护进程启动时直接加载这份文件，测试不再另造小
+// 词表，也不在进程内直调状态机。
 //
 // 语料独立：sentences.tsv 是独立冻结语料，不参与词典构建，词典也不为
 // 语料裁剪。它由 3 个时间前缀、20 个主语与 50 个谓语（动词 + 宾语）交叉
@@ -16,7 +16,13 @@
 //   · 语料 3,000 句，每句 4 词，结构完整且整句不重复；
 //   · 主判据：逐词输入全拼后，首屏 LIMIT 条候选命中期望词的比例 ≥ 95%；
 //   · 首选字准确率作为读数输出，并以基线 ≥ 84% 断言不倒退；
-//   · 单次按键的候选刷新 p99 ≤ 50 ms（SPEC §5 的 slow 阈值），会话拒绝 0。
+//   · 单次按键的候选刷新 p99 ≤ 50 ms（SPEC §5 的 slow 阈值）；
+//   · 崩溃 0：整轮跑完时守护进程仍存活、标准错误无 panic 与拒绝记录。
+//
+// 「崩溃 0」由进程判据兑现：起真实守护进程、走真实套接字，跑完后先查
+// `try_wait()` 仍为空，再查标准错误没有 `panicked at` 与 `reject reason=`，
+// 最后 `kill` 并以九号信号回收——前一步证明它活着，后一步证明杀的是活的
+// 进程而不是早退后留下的僵尸。
 //
 // 「首屏候选命中率」按词计：每个词是一次完整的拼音输入，词间取消残留的
 // 组合，用户不翻页就能在首屏看到目标词。首选准确率同样按词计，只提交默认
@@ -29,9 +35,18 @@
 //! 3,000 句独立语料的首屏候选命中率、首选准确率与按键延迟回归。
 
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use boot_ime::{build, Dictionary, Effect, Entry, Frame, Msg, Session, LIMIT};
+use boot_ime::ipc::{Frame, Msg};
+use boot_ime::reply::{self, Outcome};
+use boot_ime::LIMIT;
 
 /// 词典源：crate 内的真实词表，与发行构建用的是同一份。
 const WORDS: &str = include_str!("../../data/words.tsv");
@@ -52,6 +67,9 @@ const FIRST_FLOOR: f64 = 0.84;
 
 /// 单次按键的候选刷新预算（SPEC §5：超过即 `ime=slow`）。
 const BUDGET: Duration = Duration::from_millis(50);
+
+/// 等守护进程建好套接字的上限。
+const READY: Duration = Duration::from_secs(10);
 
 /// 一句语料：全拼序列、期望词序列、期望整句。
 struct Case {
@@ -75,12 +93,40 @@ fn corpus_is_frozen_at_three_thousand_sentences() {
     }
 }
 
+/// 被测词典必须可被逐行解析：列数、词频与词条规模都在这里判负，避免守护
+/// 进程启动失败时只留下一条连接超时。
+#[test]
+fn the_tree_dictionary_is_well_formed() {
+    let mut entries = 0usize;
+    for (index, line) in WORDS.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(_), Some(text), Some(freq), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            panic!("words.tsv 第 {} 行不是三列", index + 1);
+        };
+        assert!(!text.is_empty(), "words.tsv 第 {} 行词条为空", index + 1);
+        freq.parse::<u16>()
+            .unwrap_or_else(|_| panic!("words.tsv 第 {} 行词频不合法", index + 1));
+        entries += 1;
+    }
+    assert!(entries >= 10_000, "树内词典规模不符：{entries} 条");
+    println!("树内词典 {entries} 条");
+}
+
 /// 首屏命中率、首选准确率与按键延迟；三者在同一遍语料上取样，避免结论
 /// 来自不同的运行。
 #[test]
 fn first_screen_hit_rate_and_latency_hold() {
-    let dict = dictionary();
-    let mut ime = Session::open(&dict, SESSION).expect("可开会话");
+    let socket = temp("corpus.sock");
+    let log = temp("corpus.log");
+    let mut daemon = spawn(&socket, &log);
+    let mut client = Client::open(&socket);
+    client.hello();
     let cases = cases();
     let (mut seq, mut total, mut hits, mut correct, mut whole, mut errors) =
         (0u64, 0usize, 0usize, 0usize, 0usize, 0usize);
@@ -90,7 +136,14 @@ fn first_screen_hit_rate_and_latency_hold() {
     for case in &cases {
         let mut text = String::new();
         for (pinyin, want) in case.pinyin.iter().zip(&case.words) {
-            let (hit, got) = type_word(&mut ime, &mut seq, pinyin, want, &mut samples, &mut errors);
+            let (hit, got) = type_word(
+                &mut client,
+                &mut seq,
+                pinyin,
+                want,
+                &mut samples,
+                &mut errors,
+            );
             total += 1;
             if hit {
                 hits += 1;
@@ -150,17 +203,20 @@ fn first_screen_hit_rate_and_latency_hold() {
         p99.as_secs_f64() * 1e3,
         BUDGET.as_millis()
     );
+
+    daemon_survived(&mut daemon, &log, &socket);
+    cleanup(&socket, &log);
 }
 
-/// 把一行全拼逐键送进会话，记录首屏候选是否命中期望词，再按默认首选提交。
+/// 把一行全拼逐键送进守护进程，记录首屏候选是否命中期望词，再按默认首选
+/// 提交。
 ///
 /// 返回（首屏是否命中、提交文本）；命中在提交前取样，因为提交会清空候选。
 /// 前缀未命中时提交是空操作、组合会保留，此时取消组合再进下一个词：每个
-/// 词都是一次独立的拼音输入，残词不得污染后一词的候选。按键耗时逐次采样；
-/// 会话拒绝（`apply` 返回错误）只计数不中断，让整轮语料能跑完并给出完整
-/// 读数，而不是在第一个坏样本上 panic。
+/// 词都是一次独立的拼音输入，残词不得污染后一词的候选。按键耗时含一次
+/// 套接字往返；会话拒绝只计数不中断，让整轮语料能跑完并给出完整读数。
 fn type_word(
-    ime: &mut Session<'_>,
+    client: &mut Client,
     seq: &mut u64,
     pinyin: &str,
     want: &str,
@@ -170,29 +226,152 @@ fn type_word(
     for ch in pinyin.chars() {
         *seq += 1;
         let start = Instant::now();
-        let effect = ime.apply(&Frame::key(SESSION, *seq, ch.to_string()));
+        let outcome = client.ask(&Frame::key(SESSION, *seq, ch.to_string()));
         samples.push(start.elapsed());
-        if !matches!(effect, Ok(Effect::Composing { .. })) {
+        if !matches!(outcome, Outcome::Composing { .. }) {
             *errors += 1;
         }
     }
-    let hit = ime.candidates().iter().any(|cand| cand.text == *want);
+    let hit = match client.peek() {
+        Outcome::Composing { candidates, .. } => candidates.iter().any(|cand| cand == want),
+        _ => {
+            *errors += 1;
+            false
+        }
+    };
     *seq += 1;
-    let got = match ime.apply(&Frame::new(SESSION, *seq, Msg::Commit)) {
-        Ok(Effect::Commit(text)) => text,
-        Ok(Effect::Idle) => String::new(),
+    let got = match client.ask(&Frame::new(SESSION, *seq, Msg::Commit)) {
+        Outcome::Commit(text) => text,
+        Outcome::Idle => String::new(),
         _ => {
             *errors += 1;
             String::new()
         }
     };
-    if !ime.composing().is_empty() {
+    if !client.composing().is_empty() {
         *seq += 1;
-        if ime.apply(&Frame::new(SESSION, *seq, Msg::Reset)).is_err() {
-            *errors += 1;
-        }
+        client.ask(&Frame::new(SESSION, *seq, Msg::Reset));
     }
     (hit, got)
+}
+
+/// 一条客户端连接；读端单独包一层，避免逐行读时把后续应答吞进缓存。
+struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    last: Outcome,
+}
+
+impl Client {
+    /// 连上套接字；守护进程尚未建好时重试，超时即判负。
+    fn open(path: &Path) -> Self {
+        let started = Instant::now();
+        loop {
+            match UnixStream::connect(path) {
+                Ok(writer) => {
+                    writer.set_read_timeout(Some(READY)).expect("可设读超时");
+                    let reader = BufReader::new(writer.try_clone().expect("可克隆"));
+                    return Self {
+                        reader,
+                        writer,
+                        last: Outcome::Idle,
+                    };
+                }
+                Err(_) if started.elapsed() < READY => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{} 秒内连不上守护进程: {error}", READY.as_secs()),
+            }
+        }
+    }
+
+    /// 首帧必须是 open；应答记在 `last` 里供后续读取。
+    fn hello(&mut self) {
+        self.last = self.ask(&Frame::new(SESSION, 0, Msg::Open));
+        assert_eq!(self.last, Outcome::Idle, "建会话应答应为 idle");
+    }
+
+    /// 发一帧并读回应答。
+    fn ask(&mut self, frame: &Frame) -> Outcome {
+        let line = frame.encode().expect("可编码");
+        self.writer.write_all(line.as_bytes()).expect("可写");
+        self.writer.write_all(b"\n").expect("可写");
+        self.writer.flush().expect("可刷新");
+        let reply = reply::read(&mut self.reader).expect("可读应答");
+        self.last = reply.outcome.clone();
+        reply.outcome
+    }
+
+    /// 最近一次应答；不产生新帧。
+    fn peek(&self) -> Outcome {
+        self.last.clone()
+    }
+
+    /// 当前组合串；最近一次应答不是组合时为空。
+    fn composing(&self) -> String {
+        match &self.last {
+            Outcome::Composing { keys, .. } => keys.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// 起真实守护进程：词典就是树内那份，标准输出丢弃，标准错误落文件。
+fn spawn(socket: &Path, log: &Path) -> Child {
+    let dict = concat!(env!("CARGO_MANIFEST_DIR"), "/data/words.tsv");
+    let stderr = File::create(log).expect("可建日志");
+    Command::new(env!("CARGO_BIN_EXE_boot-ime"))
+        .arg("--socket")
+        .arg(socket)
+        .arg("--dict")
+        .arg(dict)
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .expect("可起守护进程")
+}
+
+/// 崩溃 0：跑完仍存活，标准错误没有 panic 与拒绝，`kill` 能以九号信号回收。
+fn daemon_survived(daemon: &mut Child, log: &Path, socket: &Path) {
+    assert!(
+        daemon.try_wait().expect("可查询状态").is_none(),
+        "守护进程在语料跑完前退出"
+    );
+    let stderr = std::fs::read_to_string(log).unwrap_or_default();
+    assert!(
+        !stderr.contains("panicked at"),
+        "守护进程发生 panic：{stderr}"
+    );
+    assert!(
+        !stderr.contains("reject reason="),
+        "守护进程拒绝了契约内的帧：{stderr}"
+    );
+    assert!(
+        stderr.len() < 4096,
+        "标准错误累计 {} 字节，超出噪声预算",
+        stderr.len()
+    );
+    daemon.kill().expect("可终止");
+    let status = daemon.wait().expect("可回收");
+    assert_eq!(status.signal(), Some(9), "应死于终止信号而不是自行退出");
+    assert!(socket.exists(), "回收前套接字必须还在");
+}
+
+/// 收尾：删套接字、词典状态文件与日志。
+fn cleanup(socket: &Path, log: &Path) {
+    let _ = std::fs::remove_file(socket);
+    let _ = std::fs::remove_file(boot_ime::daemon::dict_state(socket));
+    let _ = std::fs::remove_file(log);
+}
+
+/// 每次用不同的文件名，避免并行测试互相抢地址。
+fn temp(name: &str) -> PathBuf {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "boot-ime-corpus-{}-{id}-{name}",
+        std::process::id()
+    ))
 }
 
 /// 解析冻结语料；三列以制表符分隔，空行与 `#` 注释跳过。
@@ -216,26 +395,4 @@ fn cases() -> Vec<Case> {
         });
     }
     out
-}
-
-/// 由真实词表（data/words.tsv）构建词典；任何一行不合法都让整份语料不可测。
-fn dictionary() -> Dictionary {
-    let mut entries = Vec::new();
-    for (index, line) in WORDS.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split('\t');
-        let (Some(pinyin), Some(text), Some(freq), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            panic!("words.tsv 第 {} 行不是三列", index + 1);
-        };
-        let freq = freq
-            .parse::<u16>()
-            .unwrap_or_else(|_| panic!("words.tsv 第 {} 行词频不合法", index + 1));
-        entries.push(Entry::new(pinyin, text, freq));
-    }
-    Dictionary::load(&build(&entries).expect("词表可构建")).expect("词表可加载")
 }
