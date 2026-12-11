@@ -440,6 +440,7 @@ fn envelope(meta: &Meta, payload: &str) -> String {
         principal = meta.principal,
         mode = meta.mode,
         session = meta.session,
+        payload = payload,
     )
 }
 
