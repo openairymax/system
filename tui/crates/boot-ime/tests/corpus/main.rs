@@ -4,8 +4,9 @@
 // V-03 中文输入语料回归（QG-09）
 //
 // 词典来源：crate 内的 data/words.tsv（64,867 词条，已登记在
-// tui/assets.ledger）。守护进程启动时直接加载这份文件，测试不再另造小
-// 词表，也不在进程内直调状态机。
+// tui/assets.ledger）。守护进程只认离线编译出来的 AIRYIME1，故测试先用
+// 发行构建同一条路径上的 dict-build 把 TSV 编译到临时目录，再把它交给
+// 守护进程；直接传 TSV 会落到 ime=no-dict，量到的是空词典的读数。
 //
 // 语料独立：sentences.tsv 是独立冻结语料，不参与词典构建，词典也不为
 // 语料裁剪。它由 3 个时间前缀、20 个主语与 50 个谓语（动词 + 宾语）交叉
@@ -124,7 +125,8 @@ fn the_tree_dictionary_is_well_formed() {
 fn first_screen_hit_rate_and_latency_hold() {
     let socket = temp("corpus.sock");
     let log = temp("corpus.log");
-    let mut daemon = spawn(&socket, &log);
+    let dict = dictionary();
+    let mut daemon = spawn(&socket, &log, &dict);
     let mut client = Client::open(&socket, &log);
     client.hello();
     let cases = cases();
@@ -205,7 +207,7 @@ fn first_screen_hit_rate_and_latency_hold() {
     );
 
     daemon_survived(&mut daemon, &log, &socket);
-    cleanup(&socket, &log);
+    cleanup(&socket, &log, &dict);
 }
 
 /// 把一行全拼逐键送进守护进程，记录首屏候选是否命中期望词，再按默认首选
@@ -343,9 +345,25 @@ impl Client {
     }
 }
 
-/// 起真实守护进程：词典就是树内那份，标准输出丢弃，标准错误落文件。
-fn spawn(socket: &Path, log: &Path) -> Child {
-    let dict = concat!(env!("CARGO_MANIFEST_DIR"), "/data/words.tsv");
+/// 把树内 TSV 编译成 AIRYIME1；守护进程只接受编译后的词典。
+///
+/// 走 dict-build 而不是在测试里重写一遍解析：发行包里的 base.dict 就是
+/// 它产出的，语料与发行用的是同一条编译路径。
+fn dictionary() -> PathBuf {
+    let path = temp("words.dict");
+    let status = Command::new(env!("CARGO_BIN_EXE_dict-build"))
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/data/words.tsv"))
+        .arg(&path)
+        .stdout(Stdio::null())
+        .status()
+        .expect("可运行 dict-build");
+    assert!(status.success(), "dict-build 退出码 {:?}", status.code());
+    path
+}
+
+/// 起真实守护进程：词典是树内词表编译出来的那一份，标准输出丢弃，
+/// 标准错误落文件。
+fn spawn(socket: &Path, log: &Path, dict: &Path) -> Child {
     let stderr = File::create(log).expect("可建日志");
     Command::new(env!("CARGO_BIN_EXE_boot-ime"))
         .arg("--socket")
@@ -366,6 +384,10 @@ fn daemon_survived(daemon: &mut Child, log: &Path, socket: &Path) {
     );
     let stderr = std::fs::read_to_string(log).unwrap_or_default();
     assert!(
+        !stderr.contains("ime=no-dict"),
+        "语料必须跑在真实词典上，降级读数不算数：{stderr}"
+    );
+    assert!(
         !stderr.contains("panicked at"),
         "守护进程发生 panic：{stderr}"
     );
@@ -384,10 +406,11 @@ fn daemon_survived(daemon: &mut Child, log: &Path, socket: &Path) {
     assert!(socket.exists(), "回收前套接字必须还在");
 }
 
-/// 收尾：删套接字、词典状态文件与日志。
-fn cleanup(socket: &Path, log: &Path) {
+/// 收尾：删套接字、词典状态文件、编译出的词典与日志。
+fn cleanup(socket: &Path, log: &Path, dict: &Path) {
     let _ = std::fs::remove_file(socket);
     let _ = std::fs::remove_file(boot_ime::daemon::dict_state(socket));
+    let _ = std::fs::remove_file(dict);
     let _ = std::fs::remove_file(log);
 }
 
