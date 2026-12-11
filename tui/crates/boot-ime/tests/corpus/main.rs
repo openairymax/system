@@ -125,7 +125,7 @@ fn first_screen_hit_rate_and_latency_hold() {
     let socket = temp("corpus.sock");
     let log = temp("corpus.log");
     let mut daemon = spawn(&socket, &log);
-    let mut client = Client::open(&socket);
+    let mut client = Client::open(&socket, &log);
     client.hello();
     let cases = cases();
     let (mut seq, mut total, mut hits, mut correct, mut whole, mut errors) =
@@ -260,11 +260,12 @@ struct Client {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
     last: Outcome,
+    log: PathBuf,
 }
 
 impl Client {
     /// 连上套接字；守护进程尚未建好时重试，超时即判负。
-    fn open(path: &Path) -> Self {
+    fn open(path: &Path, log: &Path) -> Self {
         let started = Instant::now();
         loop {
             match UnixStream::connect(path) {
@@ -275,6 +276,7 @@ impl Client {
                         reader,
                         writer,
                         last: Outcome::Idle,
+                        log: log.to_path_buf(),
                     };
                 }
                 Err(_) if started.elapsed() < READY => {
@@ -297,9 +299,34 @@ impl Client {
         self.writer.write_all(line.as_bytes()).expect("可写");
         self.writer.write_all(b"\n").expect("可写");
         self.writer.flush().expect("可刷新");
-        let reply = reply::read(&mut self.reader).expect("可读应答");
-        self.last = reply.outcome.clone();
-        reply.outcome
+        match reply::read(&mut self.reader) {
+            Ok(reply) => {
+                self.last = reply.outcome.clone();
+                reply.outcome
+            }
+            Err(error) => self.die(frame, &error),
+        }
+    }
+
+    /// 收不到应答就把守护进程的标准错误一起抛出来。
+    ///
+    /// 拒绝原因与线程 panic 都只落在标准错误里；不带上它，用例只能报
+    /// 「对端已关闭」，没法定位是坏帧、panic，还是别的。
+    fn die(&self, frame: &Frame, error: &boot_ime::ipc::IpcError) -> ! {
+        let tail = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let keep: String = tail
+            .chars()
+            .rev()
+            .take(2048)
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+        panic!(
+            "读应答失败（{} seq={}）：{error}\n守护进程标准错误尾部：\n{keep}",
+            frame.msg.name(),
+            frame.seq
+        );
     }
 
     /// 最近一次应答；不产生新帧。
