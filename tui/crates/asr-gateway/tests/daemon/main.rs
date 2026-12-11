@@ -12,7 +12,9 @@
 // 另有一条协议负例：首帧不是 open 的连接被直接关掉，且不影响后续连接。
 //
 // 不跑采集：arecord 与声卡不在门禁面上，采集失败路径由 busy/unavailable
-// 两条显式失败代表；识别核心的判据在 input-matrix 的语音会话里。
+// 两条显式失败代表。采集成功路另有一条进程级用例：PATH 上的 `arecord` 换成
+// 写恒幅 WAV 的替身，网关的绑定、会话、解码、识别与音频引用都走真实代码，
+// 只有「声卡」这一层被替身顶掉。
 //
 // SSoT: 0.0.5 方案 §17.16.2 C3-10；本 crate 的 SPEC.md §5、§6、§9。
 // ===========================================================================
@@ -278,5 +280,144 @@ fn non_open_first_frame_ends_the_connection() {
         matches!(answer.reply(), Reply::Fail(fail) if fail.status() == Availability::Unavailable),
         "后续连接必须照常建会话并回显式失败"
     );
+    cleanup(&socket);
+}
+
+/// 0.5 秒的恒幅 WAV；采样形状与 `model()` 的模板逐维相同。
+fn pulse() -> Vec<u8> {
+    const RATE: u32 = 16000;
+    const LEVEL: i16 = 8000;
+    let samples = vec![LEVEL; (RATE / 2) as usize];
+    let data = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for sample in samples {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+/// 采集工具的替身：把预置样本原样写到标准输出，其余参数一概不看。
+struct StandIn {
+    bin: PathBuf,
+    wav: PathBuf,
+}
+
+impl StandIn {
+    /// 建一个可执行的假 `arecord` 与它要吐出的样本。
+    fn new(dir: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).expect("建替身目录");
+        let tool = bin.join("arecord");
+        fs::write(&tool, "#!/bin/sh\nexec cat \"$AIRYMAX_WAV\"\n").expect("写替身");
+        let mut mode = fs::metadata(&tool).expect("读替身属性").permissions();
+        mode.set_mode(0o755);
+        fs::set_permissions(&tool, mode).expect("设替身可执行");
+        let wav = dir.join("pulse.wav");
+        fs::write(&wav, pulse()).expect("写样本");
+        Self { bin, wav }
+    }
+}
+
+/// 子进程收尾：断言失败也要把网关停掉，不留监听。
+struct Running(process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// 起一份真实网关进程；只有 `arecord` 由替身顶替，其余代码都是产品代码。
+fn gateway(socket: &Path, dir: &Path, device: &Path, stand: &StandIn) -> Running {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{inherited}", stand.bin.display());
+    let child = process::Command::new(env!("CARGO_BIN_EXE_asr-gateway"))
+        .arg("--socket")
+        .arg(socket)
+        .arg("--model-dir")
+        .arg(dir)
+        .arg("--pcm")
+        .arg(PCM)
+        .arg("--device")
+        .arg(device)
+        .arg("--seconds")
+        .arg(SECONDS.to_string())
+        .env("PATH", path)
+        .env("AIRYMAX_WAV", &stand.wav)
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::null())
+        .spawn()
+        .expect("可启动网关进程");
+    Running(child)
+}
+
+/// 等监听文件出现；绑定完成才有文件，最多等 3 秒。
+fn wait_socket(socket: &Path) {
+    for _ in 0..60 {
+        if socket.exists() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("网关进程未在 3 秒内监听");
+}
+
+#[test]
+fn recorded_audio_reaches_a_transcript() {
+    let dir = scratch("capture");
+    let socket = socket_in(&dir, "capture");
+    let device = lease_in(&dir);
+    model(&dir);
+    let stand = StandIn::new(&dir);
+    let child = gateway(&socket, &dir, &device, &stand);
+    wait_socket(&socket);
+
+    let mut client = Client::open(&socket);
+    ready_session(&mut client, "s-cap");
+    client.send(&frame("s-cap", 2, Request::Start));
+    assert_eq!(client.answer().reply(), &Reply::Ready);
+
+    client.send(&frame("s-cap", 3, Request::Stop));
+    let answer = client.answer();
+    let Reply::Result(heard) = answer.reply() else {
+        panic!("期望识别结果，实际得到 {answer:?}");
+    };
+    assert_eq!(heard.text(), "打开终端", "恒幅样本应落在模板上");
+    assert!(
+        heard.confidence() > 0.9,
+        "完全贴合模板时置信度应接近 1：{}",
+        heard.confidence()
+    );
+    assert_eq!(heard.audio().duration_ms(), 500, "半秒样本的时长");
+    assert!(
+        heard.audio().digest().starts_with("sha256:"),
+        "音频引用必须带摘要：{}",
+        heard.audio().digest()
+    );
+    assert!(
+        Path::new(heard.audio().path()).is_file(),
+        "音频引用必须指向留存文件：{}",
+        heard.audio().path()
+    );
+
+    client.send(&frame("s-cap", 4, Request::Close));
+    assert_eq!(client.answer().reply(), &Reply::Closed);
+    drop(child);
     cleanup(&socket);
 }
