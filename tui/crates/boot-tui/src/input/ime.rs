@@ -306,11 +306,13 @@ fn no_dict(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boot_ime::dict::Entry;
     use boot_ime::reply::Reply;
     use std::io::BufReader;
     use std::os::unix::net::UnixListener;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Instant;
 
@@ -481,40 +483,121 @@ mod tests {
         let _ = std::fs::remove_file(&state);
     }
 
+    /// 被测的守护二进制：boot-tui 拿不到跨包的 `CARGO_BIN_EXE_boot-ime`，
+    /// 按「CI 先建后测」的三条落点依次发现；一条都不在就失败，不跳过用例。
+    fn daemon_bin() -> PathBuf {
+        let mut tried = Vec::new();
+        if let Some(path) = std::env::var_os("AIRY_IME_BIN").map(PathBuf::from) {
+            if path.is_file() {
+                return path;
+            }
+            tried.push(path);
+        }
+        if let Some(target) = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from) {
+            let path = target.join("debug/boot-ime");
+            if path.is_file() {
+                return path;
+            }
+            tried.push(path);
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/boot-ime");
+        if path.is_file() {
+            return path;
+        }
+        tried.push(path);
+        let list = tried
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("、");
+        panic!("找不到 boot-ime 守护二进制，已尝试：{list}");
+    }
+
+    /// 用例自带的词典文件；后缀与守护写在套接字旁的 `*.dict` 状态文件分开。
+    fn dict_file(socket: &Path) -> PathBuf {
+        socket.with_extension("test.dict")
+    }
+
+    /// 守护 stderr 的落点；管道写满会阻塞守护，日志量就成了用例的隐性依赖。
+    fn log_file(socket: &Path) -> PathBuf {
+        socket.with_extension("stderr.log")
+    }
+
+    /// 起一个真守护。
+    fn spawn(bin: &Path, socket: &Path, dict: &Path, log: &Path) -> Child {
+        let stderr = std::fs::File::create(log).expect("建守护日志");
+        Command::new(bin)
+            .arg("--socket")
+            .arg(socket)
+            .arg("--dict")
+            .arg(dict)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .expect("可启动守护")
+    }
+
+    /// 轮询到会话建立：守护刚起时套接字还没出现，固定 sleep 既可能不够也可
+    /// 能白等；5 s 内没就绪就把守护日志带进失败信息。
+    fn wait_ready(ime: &mut Ime, log: &Path) -> State {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = ime.probe();
+            if state == State::Ready {
+                return state;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "守护 5 s 内未就绪（{state:?}），日志：{}",
+                std::fs::read_to_string(log).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 删掉本次用例的套接字、词典、词典状态与守护日志。
+    fn scrub(socket: &Path) {
+        for file in [
+            socket.to_path_buf(),
+            boot_ime::daemon::dict_state(socket),
+            dict_file(socket),
+            log_file(socket),
+        ] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     /// 守护被杀后：组合先落 recovering，重连时按原 seq 重放，字母不丢不重。
+    ///
+    /// 起的是真的 `boot-ime` 进程并对它发 SIGKILL：假监听线程「正常退出」
+    /// 只关掉一条连接，证明不了进程消失后套接字残留、重启的新会话从 0 重新
+    /// 计序、重放帧按 `seq <= last` 被舍弃这几件事同时成立。
     #[test]
     fn a_crash_keeps_the_composition_and_replays_it() {
         let path = sock("crash");
-        let first = {
-            let listener = UnixListener::bind(&path).expect("可监听");
-            let gone = path.clone();
-            thread::spawn(move || {
-                let Ok((stream, _)) = listener.accept() else {
-                    return;
-                };
-                let Ok(mut writer) = stream.try_clone() else {
-                    return;
-                };
-                let mut reader = BufReader::new(stream);
-                for _ in 0..3 {
-                    let Ok(frame) = ipc::read(&mut reader) else {
-                        return;
-                    };
-                    let reply = Reply::new(frame.session.clone(), frame.seq, answer(&frame));
-                    if reply::write(&mut writer, &reply).is_err() {
-                        return;
-                    }
-                }
-                drop(reader);
-                drop(writer);
-                let _ = std::fs::remove_file(&gone);
-            })
-        };
-        let mut ime = Ime::new(&path, "s-5");
-        assert_eq!(ime.probe(), State::Ready);
+        let dict = dict_file(&path);
+        let bytes = boot_ime::dict::build(&[
+            Entry::new("zhong", "中", 900),
+            Entry::new("zhongguo", "中国", 950),
+        ])
+        .expect("可构建词典");
+        std::fs::write(&dict, bytes).expect("写词典");
+
+        let bin = daemon_bin();
+        let log = log_file(&path);
+        let mut ime = Ime::new(&path, "s-crash");
+        let mut first = spawn(&bin, &path, &dict, &log);
+        assert_eq!(wait_ready(&mut ime, &log), State::Ready, "首个守护必须就绪");
         assert!(matches!(ime.key("z"), Some(Outcome::Composing { .. })));
         assert!(matches!(ime.key("h"), Some(Outcome::Composing { .. })));
-        first.join().expect("首个守护退出");
+
+        first.kill().expect("可杀守护");
+        let status = first.wait().expect("可收尸");
+        assert_eq!(
+            status.signal(),
+            Some(9),
+            "守护必须死于 SIGKILL（实际 {status:?}）"
+        );
 
         let started = Instant::now();
         assert_eq!(ime.key("o"), None, "守护已死，本次按键没有应答");
@@ -526,53 +609,23 @@ mod tests {
             started.elapsed()
         );
 
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let listener = UnixListener::bind(&path).expect("重新监听");
-        let second = {
-            let seen = Arc::clone(&seen);
-            thread::spawn(move || {
-                let Ok((stream, _)) = listener.accept() else {
-                    return;
-                };
-                let Ok(mut writer) = stream.try_clone() else {
-                    return;
-                };
-                let mut reader = BufReader::new(stream);
-                while let Ok(frame) = ipc::read(&mut reader) {
-                    seen.lock().expect("记录帧").push(frame.clone());
-                    let reply = Reply::new(frame.session.clone(), frame.seq, answer(&frame));
-                    if reply::write(&mut writer, &reply).is_err() || frame.msg == Msg::Close {
-                        return;
-                    }
-                }
-            })
-        };
-
-        assert!(
-            matches!(ime.key("n"), Some(Outcome::Composing { .. })),
-            "重放之后新键照常应答"
-        );
-        assert_eq!(ime.state(), State::Ready);
-        let keys: Vec<(u64, Option<String>)> = seen
-            .lock()
-            .expect("读取记录")
-            .iter()
-            .filter(|frame| frame.msg == Msg::Key)
-            .map(|frame| (frame.seq, frame.key.clone()))
-            .collect();
+        let mut second = spawn(&bin, &path, &dict, &log);
         assert_eq!(
-            keys,
-            vec![
-                (1, Some("z".to_string())),
-                (2, Some("h".to_string())),
-                (3, Some("o".to_string())),
-                (4, Some("n".to_string())),
-            ],
-            "重放必须按原 seq 补齐全组合"
+            wait_ready(&mut ime, &log),
+            State::Ready,
+            "重启的守护必须就绪"
         );
+        let outcome = ime.key("n").expect("重放之后新键必须有应答");
+        let Outcome::Composing { keys, .. } = outcome else {
+            panic!("期望组合，得到 {outcome:?}");
+        };
+        assert_eq!(keys, "zhon", "重放必须补回 z→h→o，再叠加新键 n");
+        assert_eq!(ime.state(), State::Ready);
+
         ime.close();
-        second.join().expect("第二个守护退出");
-        let _ = std::fs::remove_file(&path);
+        let _ = second.kill();
+        let _ = second.wait();
+        scrub(&path);
     }
 
     /// 会话建立后对端沉默：写成功、读超时，必须按链路断恢复而不是报 slow。
