@@ -14,6 +14,7 @@
 //! 版面、事件处理与单帧绘制。
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -87,6 +88,8 @@ pub struct App {
     painter: Painter,
     theme: Theme,
     out: Vec<u8>,
+    /// 状态栏的文字缓冲：每帧清空重写，容量跨帧复用，稳态帧不申请堆。
+    foot: String,
     scroll: Scroll,
     session: Session,
     palette: Palette,
@@ -138,6 +141,7 @@ impl App {
             painter: Painter::new(cols, rows),
             theme,
             out: Vec::new(),
+            foot: String::new(),
             scroll: Scroll::new(),
             session: Session::new(),
             palette: Palette::new(),
@@ -840,12 +844,15 @@ impl App {
             return;
         }
         self.grid.fill_row(area.foot.y, self.theme.foot);
-        let foot = self.footer();
-        self.grid.put(
+        self.footer();
+        let Self {
+            grid, foot, theme, ..
+        } = self;
+        grid.put(
             area.foot.x + 1,
             area.foot.y,
-            clip_cols(&foot, area.foot.w.saturating_sub(2)),
-            self.theme.foot,
+            clip_cols(foot.as_str(), area.foot.w.saturating_sub(2)),
+            theme.foot,
         );
     }
 
@@ -855,35 +862,48 @@ impl App {
     ///
     /// 最窄终端放不下整行时，被裁的只能是尾部的提示——降级词若被裁掉，
     /// 用户面对的就是「按了没反应」。
-    fn footer(&self) -> String {
-        let base = if self.slow {
-            FOOT_SLOW.to_owned()
-        } else if self.scroll.is_tail() {
-            FOOT.to_owned()
-        } else {
-            format!("{FOOT_BACK}{}", self.scroll.back())
-        };
-        let mut foot = String::new();
-        if self.rec {
+    /// 状态栏写进自己的缓冲：每帧只清空与追加，容量跨帧保留，稳态帧因此
+    /// 一次堆申请都不发生；每帧新建字符串会让「静止时一帧写不出一个字节」
+    /// 仍然花掉两次分配。
+    fn footer(&mut self) {
+        let Self {
+            foot,
+            rec,
+            exec,
+            asr,
+            ime,
+            inject,
+            stale,
+            slow,
+            scroll,
+            ..
+        } = self;
+        foot.clear();
+        if *rec {
             foot.push_str("asr=rec · ");
         }
-        if let Some(word) = &self.exec {
-            foot.push_str(&format!("exec={word} · "));
+        if let Some(word) = exec {
+            let _ = write!(foot, "exec={word} · ");
         }
-        if let Some(status) = &self.asr {
-            foot.push_str(&format!("asr={status} · "));
+        if let Some(status) = asr {
+            let _ = write!(foot, "asr={status} · ");
         }
-        if let Some(word) = self.ime {
-            foot.push_str(&format!("ime={word} · "));
+        if let Some(word) = ime {
+            let _ = write!(foot, "ime={word} · ");
         }
-        if let Some(word) = self.inject {
-            foot.push_str(&format!("inject={word} · "));
+        if let Some(word) = inject {
+            let _ = write!(foot, "inject={word} · ");
         }
-        if let Some(secs) = self.stale {
-            foot.push_str(&format!("probe=stale:{secs} · "));
+        if let Some(secs) = stale {
+            let _ = write!(foot, "probe=stale:{secs} · ");
         }
-        foot.push_str(&base);
-        foot
+        if *slow {
+            foot.push_str(FOOT_SLOW);
+        } else if scroll.is_tail() {
+            foot.push_str(FOOT);
+        } else {
+            let _ = write!(foot, "{FOOT_BACK}{}", scroll.back());
+        }
     }
 
     /// 输入行压在会话流最后一行；整行着色，明确「按键归这里」。
