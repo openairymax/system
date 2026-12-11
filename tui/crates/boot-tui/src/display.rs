@@ -65,7 +65,8 @@ impl Display {
         self.tty.flush().map_err(|_| lost())
     }
 
-    fn at(path: &Path) -> Result<Self, Refusal> {
+    /// 在指定终端上开显示面；集成判据用伪终端从端走同一条写出路径。
+    pub fn at(path: &Path) -> Result<Self, Refusal> {
         let mut tty = File::options().write(true).open(path).map_err(|_| lost())?;
         if !isatty(&tty) {
             return Err(lost());

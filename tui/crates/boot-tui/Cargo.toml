@@ -39,6 +39,10 @@ name = "frame_budget"
 path = "tests/frame_budget.rs"
 
 [[test]]
+name = "frame_pipeline"
+path = "tests/frame_pipeline.rs"
+
+[[test]]
 name = "matrix"
 path = "tests/matrix/main.rs"
 

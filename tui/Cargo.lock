@@ -76,6 +76,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "frame-alloc"
+version = "0.1.0"
+dependencies = [
+ "boot-tui",
+ "rustix",
+]
+
+[[package]]
 name = "intent"
 version = "0.1.0"
 dependencies = [

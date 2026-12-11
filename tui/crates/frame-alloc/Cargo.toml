@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
+# ===========================================================================
+# frame-alloc — QG-08 帧分配的判据宿主
+#
+# 帧预算的另一半是「一帧申请多少内存」：只看常驻堆，复用做得好也看不出
+# 每帧都在申请再释放。计数分配器必须做成本 crate 的 `#[global_allocator]`，
+# 而 `GlobalAlloc` 的方法本身是 unsafe——本 crate 因此是全仓唯一的
+# `unsafe_code` 豁免处，且**不继承**工作区 lint，避免豁免经继承扩散。
+# 判据程序不进任何发行制品，`publish = false`。
+# ===========================================================================
+
+[package]
+name = "frame-alloc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "QG-08 帧分配判据的宿主：计数分配器与伪终端整帧驱动"
+license = "AGPL-3.0-or-later OR Apache-2.0"
+
+[dependencies]
+boot-tui = { path = "../boot-tui" }
+rustix = { workspace = true, features = ["fs", "pty", "termios"] }
+
+[[bin]]
+name = "frame-alloc"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "allow"

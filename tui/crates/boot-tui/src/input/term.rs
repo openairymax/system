@@ -191,8 +191,13 @@ pub struct Keys {
 impl Keys {
     /// 打开控制终端；失败即无可用的键盘来源。
     pub fn open() -> Result<Self, Refusal> {
+        Self::at(Path::new(TTY))
+    }
+
+    /// 在指定终端上开会话；集成判据用伪终端从端走同一条读取路径。
+    pub fn at(path: &Path) -> Result<Self, Refusal> {
         Ok(Self {
-            term: Some(Term::open()?),
+            term: Some(Term::at(path)?),
             pump: Pump::new(),
         })
     }

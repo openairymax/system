@@ -30,6 +30,7 @@ pub mod palette;
 pub mod pick;
 pub mod recover;
 pub mod root;
+pub mod runtime;
 pub mod screen;
 pub mod scrollback;
 pub mod session;
