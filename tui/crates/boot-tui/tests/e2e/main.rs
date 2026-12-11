@@ -16,16 +16,32 @@
 //
 // 覆盖 AC-A10：冷启动两侧选择、命令行旁路、记住上次选择、双向切换、注销回落、
 // 忙碌拒绝（单元状态与事务凭据）、陈旧凭据回收、失败回滚、幂等；全程不重启机器。
+//
+// 另覆盖 AC-V2：追踪号属于单条意图而不是会话（30-interfaces/11-input-ingress
+// §2.1），链路从意图进入会话开始。用例用真实意图入口与真执行守护把
+// 「输入→确认选择→执行回执」串起来，三处取出的追踪号必须逐字相同；重开
+// 会话后必须换成新号。引导选择与退出两步没有请求边界，没有可读回的追踪号。
 // ===========================================================================
 
 //! 会话选择与运行期切换的端到端判据。
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use airy_tui_exec::daemon;
+use boot_tui::exec_link::{ExecLink, ExecReply};
+use boot_tui::frame::App;
+use boot_tui::input::{
+    Api, InputSource, KeyAction, KeyEvent, Mods, MonoTime, RawBody, RawEvent, SourceKind, TraceId,
+    Trust, KEY_ENTER, KEY_Q,
+};
 
 /// 被测的运行期切换入口。
 const MODE: &str = env!("CARGO_BIN_EXE_airy-session-mode");
@@ -596,3 +612,143 @@ printf 'ps %s\n' "$*" >>"$R/fake/calls.log"
 cat "$R/fake/tpgid" 2>/dev/null || printf '%s\n' "${4:-0}"
 exit 0
 "#;
+
+// === AC-V2：会话全程同一追踪号 ===
+//
+// 引导选择与运行期切换没有请求边界，追踪号属于单条意图，链路从意图进入
+// 会话时开始。这里用真实意图入口与真执行守护把「输入→确认选择→执行回执」
+// 串起来：三处取出的值必须逐字相同。启动步只有首帧、退出步只落 state/note，
+// 两步都没有可读回的追踪号，缺口由用例注释写明，不用测试自建的常量顶替。
+
+/// 起一个真执行守护；线程活到进程结束。
+fn serve_exec(path: &Path) {
+    let listener = daemon::bind(path).expect("守护可绑定");
+    thread::spawn(move || {
+        let _ = daemon::serve(listener);
+    });
+}
+
+/// 跑一次会话，返回输入步取到的追踪号。
+fn one_session(input: &Path, exec: &Path, tag: u64) -> String {
+    let mut api = Api::at(input).expect("入口可建");
+    let mut app = App::new(100, 30);
+
+    // 启动：首帧上屏；此时还没有请求，追踪号随意图进入。
+    app.draw();
+    assert!(!app.bytes().is_empty(), "启动后首帧必须可观测");
+
+    // 输入：真实入口把意图里的 trace_id 原样产出为事件。
+    let sent = fresh_trace(tag);
+    let got = intake(&mut api, input, &[&intent_line(&sent)]);
+    assert_eq!(got.len(), 1, "入口必须产出一条事件");
+    let incoming = got[0].trace_id.to_hex();
+    assert_eq!(incoming, sent, "入口必须原样取用意图里的追踪号");
+    assert_eq!(
+        incoming.len(),
+        TraceId::HEX_LEN,
+        "追踪号必须是 32 位十六进制"
+    );
+    assert_ne!(
+        "0".repeat(TraceId::HEX_LEN),
+        incoming,
+        "追踪号不得是全零占位"
+    );
+    app.step(&got);
+
+    app.draw();
+    let seen = screen(&app);
+    assert!(seen.contains("确认执行"), "确认框应上屏：{seen}");
+
+    // 选择：Enter 确认，待执行请求必须沿用输入事件的追踪号。
+    app.step(&[key_event(KEY_ENTER)]);
+    let asks = app.take_asks();
+    assert_eq!(asks.len(), 1, "确认后应有且只有一条待执行请求");
+    let (action, chosen) = &asks[0];
+    assert_eq!(action, "disk.status");
+    assert!(!chosen.is_empty(), "确认选择的追踪号不得为空");
+    assert_eq!(chosen, &incoming, "确认选择必须沿用输入事件的追踪号");
+
+    // 执行：真守护的回执必须带回同一个追踪号。
+    let mut link = ExecLink::new(exec);
+    let answered = link.ask(action, chosen).expect("守护必有应答");
+    assert_eq!(answered.trace, *chosen, "执行回执必须带回同一追踪号");
+    assert!(!answered.trace.is_empty(), "回执追踪号不得为空");
+    app.exec_reply(ExecReply {
+        action: action.clone(),
+        outcome: Ok(answered),
+    });
+    app.draw();
+    let seen = screen(&app);
+    let mark = format!("已提交（追踪 {}…）", &chosen[..8]);
+    assert!(seen.contains(&mark), "屏面必须显示同一追踪号：{seen}");
+
+    // 退出：会话结束；会话状态文件只存 state/note，没有可读回的追踪号。
+    app.step(&[key_event(KEY_Q)]);
+    assert!(app.done(), "q 必须结束会话");
+    incoming
+}
+
+/// AC-V2：输入、确认选择与执行回执携带同一个追踪号，重开会话后不得沿用。
+#[test]
+fn 会话全程同一追踪号() {
+    let root = Root::new("trace");
+    let input = root.at("input.sock");
+    let exec = root.at("exec.sock");
+    serve_exec(&exec);
+    let first = one_session(&input, &exec, 1);
+    let second = one_session(&input, &exec, 2);
+    assert_ne!(first, second, "重开会话不得沿用上一次请求的追踪号");
+}
+
+/// 运行期生成一个 32 位十六进制追踪号；每个会话各取一个新号。
+fn fresh_trace(tag: u64) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("{:016x}{:016x}", (nanos >> 64) as u64, (nanos as u64) ^ tag)
+}
+
+/// 一条执行类意图；追踪号按真实客户端口径写进 JSON。
+fn intent_line(trace: &str) -> String {
+    format!(
+        r#"{{"schema":"airy.intent/1","trace_id":"{trace}","ts":"2026-11-17T10:02:11+08:00","source":{{"kind":"api","device":"sock"}},"trust":{{"level":"T1","principal":"uid:1000"}},"session":{{"mode":"tui","id":"s-1"}},"payload":{{"kind":"structured","structured":{{"action":"disk.status"}}}}}}"#
+    )
+}
+
+/// 一枚按下键。
+fn key_event(code: u16) -> RawEvent {
+    RawEvent {
+        trace_id: TraceId([0; 16]),
+        source: SourceKind::Key,
+        trust: Trust::T1,
+        at: MonoTime(0),
+        body: RawBody::Key(KeyEvent {
+            code,
+            mods: Mods::default(),
+            action: KeyAction::Press,
+        }),
+    }
+}
+
+/// 整屏文本。
+fn screen(app: &App) -> String {
+    String::from_utf8_lossy(app.bytes()).into_owned()
+}
+
+/// 把几行意图写进入口并等事件浮出；超时按已收到的继续。
+fn intake(api: &mut Api, path: &Path, lines: &[&str]) -> Vec<RawEvent> {
+    let mut stream = UnixStream::connect(path).expect("客户端可连入口");
+    for line in lines {
+        writeln!(stream, "{line}").expect("可写");
+    }
+    stream.flush().expect("可冲刷");
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while got.len() < lines.len() && Instant::now() < deadline {
+        got.extend(api.drain(8).expect("入口恒可读"));
+        if got.len() < lines.len() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    got
+}
