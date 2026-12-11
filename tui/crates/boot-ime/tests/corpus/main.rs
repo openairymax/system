@@ -214,9 +214,12 @@ fn first_screen_hit_rate_and_latency_hold() {
 /// 提交。
 ///
 /// 返回（首屏是否命中、提交文本）；命中在提交前取样，因为提交会清空候选。
-/// 前缀未命中时提交是空操作、组合会保留，此时取消组合再进下一个词：每个
-/// 词都是一次独立的拼音输入，残词不得污染后一词的候选。按键耗时含一次
-/// 套接字往返；会话拒绝只计数不中断，让整轮语料能跑完并给出完整读数。
+/// 前缀未命中时提交是空操作、组合会保留，而应答是 `idle`——看不出组合还在，
+/// 所以按提交结果显式取消：不取消，残词会并进下一个词，之后每个词都从更长的
+/// 串上取候选，组合一路长到应答越过单帧上限、会话被断开。每个词都必须从空
+/// 组合开始，按键应答也要逐键核对组合串只含本词的全拼前缀，污染在第一个词
+/// 就露出。按键耗时含一次套接字往返；会话拒绝只计数不中断，让整轮语料能跑完
+/// 并给出完整读数。
 fn type_word(
     client: &mut Client,
     seq: &mut u64,
@@ -225,13 +228,18 @@ fn type_word(
     samples: &mut Vec<Duration>,
     errors: &mut usize,
 ) -> (bool, String) {
+    let mut typed = String::new();
     for ch in pinyin.chars() {
+        typed.push(ch);
         *seq += 1;
         let start = Instant::now();
         let outcome = client.ask(&Frame::key(SESSION, *seq, ch.to_string()));
         samples.push(start.elapsed());
-        if !matches!(outcome, Outcome::Composing { .. }) {
-            *errors += 1;
+        match &outcome {
+            Outcome::Composing { keys, .. } => {
+                assert_eq!(keys, &typed, "组合串应只含本词的全拼前缀");
+            }
+            _ => *errors += 1,
         }
     }
     let hit = match client.peek() {
@@ -242,15 +250,15 @@ fn type_word(
         }
     };
     *seq += 1;
-    let got = match client.ask(&Frame::new(SESSION, *seq, Msg::Commit)) {
-        Outcome::Commit(text) => text,
-        Outcome::Idle => String::new(),
+    let (got, cleared) = match client.ask(&Frame::new(SESSION, *seq, Msg::Commit)) {
+        Outcome::Commit(text) => (text, true),
+        Outcome::Idle => (String::new(), false),
         _ => {
             *errors += 1;
-            String::new()
+            (String::new(), false)
         }
     };
-    if !client.composing().is_empty() {
+    if !cleared {
         *seq += 1;
         client.ask(&Frame::new(SESSION, *seq, Msg::Reset));
     }
@@ -334,14 +342,6 @@ impl Client {
     /// 最近一次应答；不产生新帧。
     fn peek(&self) -> Outcome {
         self.last.clone()
-    }
-
-    /// 当前组合串；最近一次应答不是组合时为空。
-    fn composing(&self) -> String {
-        match &self.last {
-            Outcome::Composing { keys, .. } => keys.clone(),
-            _ => String::new(),
-        }
     }
 }
 
