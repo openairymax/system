@@ -67,8 +67,8 @@ fn note(size: usize) {
 struct Count;
 
 // SAFETY: 四个方法都原样转交 `System`，不改变返回指针或布局语义；计数面
-// 只用原子量，不在分配路径上再申请。全仓唯一的 unsafe 豁免，登记在
-// system/tui/README.md 的「豁免」一节。
+// 只用原子量，不在分配路径上再申请。全仓唯一的 unsafe 豁免，声明在
+// crates/frame-alloc/Cargo.toml 的 `[lints.rust]` 里，不继承工作区。
 unsafe impl GlobalAlloc for Count {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note(layout.size());

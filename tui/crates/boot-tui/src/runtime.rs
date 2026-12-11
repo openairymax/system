@@ -276,14 +276,17 @@ impl Wires {
     /// 集成判据量的是帧循环本身，不是外部服务；真起线程还会去连真实
     /// 套接字，读数就混进了本机另一套服务的状态。
     pub fn quiet() -> Self {
-        let (ime_tx, ime_rx) = mpsc::channel();
-        let (voice_tx, voice_rx) = mpsc::channel();
-        let (exec_tx, exec_rx) = mpsc::channel();
+        let (ime_tx, _ime_rx) = mpsc::channel::<Ask>();
+        let (_ime_out, ime_reply) = mpsc::channel::<Reply>();
+        let (voice_tx, _voice_rx) = mpsc::channel::<VoiceAsk>();
+        let (_voice_out, voice_reply) = mpsc::channel::<VoiceReply>();
+        let (exec_tx, _exec_rx) = mpsc::channel::<ExecAsk>();
+        let (_exec_out, exec_reply) = mpsc::channel::<ExecReply>();
         Self {
             signals: Signals::quiet(),
-            ime: (ime_tx, ime_rx),
-            voice: (voice_tx, voice_rx),
-            exec: (exec_tx, exec_rx),
+            ime: (ime_tx, ime_reply),
+            voice: (voice_tx, voice_reply),
+            exec: (exec_tx, exec_reply),
         }
     }
 
