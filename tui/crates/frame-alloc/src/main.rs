@@ -70,21 +70,25 @@ struct Count;
 // 只用原子量，不在分配路径上再申请。全仓唯一的 unsafe 豁免，声明在
 // crates/frame-alloc/Cargo.toml 的 `[lints.rust]` 里，不继承工作区。
 unsafe impl GlobalAlloc for Count {
+    // SAFETY: 转发系统分配器，调用方按 `GlobalAlloc` 契约给出合法布局。
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
         unsafe { System.alloc(layout) }
     }
 
+    // SAFETY: 同上，清零语义由系统分配器保证，本层只计尺寸。
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
 
+    // SAFETY: 同上，`ptr` 与 `layout` 的来历由调用方负责，本层不触碰内存。
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new: usize) -> *mut u8 {
         note(new.saturating_sub(layout.size()));
         unsafe { System.realloc(ptr, layout, new) }
     }
 
+    // SAFETY: 同上，释放交回系统分配器，本层不读取也不写该块。
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
