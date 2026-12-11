@@ -21,7 +21,7 @@ name = "工具链与 CI/CD"
 scope = "covered"
 entry = "ci/ci.sh"
 ok = "ci/ci.sh --list 列出门禁全集，ci/lint.sh --no-distro 退出 0"
-fail = "任一判据返回 1 时打印分组名与首个失败断言，不吞错"
+fail = "门禁判据非零时 ci.sh 原样透传退出码并以非零结束，不降级、不吞错"
 note = "门禁目录只做分发，判据在 ci/gates 与 ci/checks"
 
 [[module]]
@@ -35,7 +35,7 @@ note = "0.0.24 起按内核窗口承接：折叠语义属内核侧，会话层�
 
 [[module]]
 code = "M"
-name = "发行版工程与磁盘管理"
+name = "发行版工程"
 scope = "covered"
 entry = "system/tui/crates/airy-adapters/src/disk.rs"
 ok = "airy-disk --json 的冻结字段集被完整解码为磁盘视图"
@@ -44,7 +44,7 @@ note = "只消费 0.0.4 冻结输出，不新增字段"
 
 [[module]]
 code = "B"
-name = "安全子系统"
+name = "安全子系统（LSM/Capability/机密计算/国密）"
 scope = "covered"
 entry = "system/tui/crates/airy-tui-exec/src/approve.rs"
 ok = "argv 序列化后命中 root 预置批准文件则执行，且不经 sh -c"
@@ -53,7 +53,7 @@ note = "交互式审批随会话上下文留待 0.0.6"
 
 [[module]]
 code = "F"
-name = "认知运行时"
+name = "认知运行时（CLT/Thinkdual/Wasm）"
 scope = "deferred"
 entry = "-"
 ok = "-"
@@ -71,7 +71,7 @@ note = "0.0.6 起承接：本版复用既有门禁，形式化验证与浸泡仍
 
 [[module]]
 code = "E"
-name = "内存管理"
+name = "内存管理（rovol/分层/回收）"
 scope = "deferred"
 entry = "-"
 ok = "-"
@@ -80,7 +80,7 @@ note = "0.0.24 起按内核窗口承接：用户态不提供内存管理入口"
 
 [[module]]
 code = "C"
-name = "双层 Supervisor"
+name = "双层 Supervisor 与 A-UCS"
 scope = "deferred"
 entry = "-"
 ok = "-"
@@ -89,7 +89,7 @@ note = "0.0.24 起承接：监督面读点属内核事件通道，随 K 模块�
 
 [[module]]
 code = "D"
-name = "可观测性与审计"
+name = "可观测性与审计（A-ULP）"
 scope = "covered"
 entry = "system/tui/crates/airy-adapters/src/probe.rs"
 ok = "airy-probe status --json 的顶层键与 channels 被解码，可写性按通道呈现"
@@ -98,12 +98,12 @@ note = "可写性只在 channels 元素内，不改冻结键名"
 
 [[module]]
 code = "I"
-name = "驱动框架"
+name = "驱动框架与设备总线"
 scope = "deferred"
 entry = "-"
 ok = "-"
 fail = "-"
-note = "0.1.0 起承接：设备模型与热插拔需内核侧先立接口"
+note = "0.1.0 起承接用户态入口：设备模型与热插拔需内核侧 0.0.24–0.0.26 先立接口"
 
 [[module]]
 code = "G"
@@ -134,7 +134,7 @@ note = "0.1.0 起承接：ABI 兼容矩阵随内核基线稳定后才有判据"
 
 [[module]]
 code = "H"
-name = "系统服务与开发工作站"
+name = "系统服务与 DevStation 运维平台"
 scope = "covered"
 entry = "system/tui/crates/boot-tui/src/bin"
 ok = "引导期在 120 秒窗口内选择会话，结果落状态文件并可切换"
@@ -152,7 +152,7 @@ note = "预算线只有一处声明，测试与基准读同一条线"
 
 [[module]]
 code = "P"
-name = "本地化与国标"
+name = "本地化与国标合规"
 scope = "covered"
 entry = "system/tui/crates/boot-ime"
 ok = "中文语料在离线词典上全数命中，字素簇截断不裂字"
@@ -161,7 +161,7 @@ note = "词典格式自持，不引入 C++ 输入法运行时"
 
 [[module]]
 code = "Q"
-name = "应用生态与工具集"
+name = "应用生态"
 scope = "covered"
 entry = "tools/airy"
 ok = "tools/airy --list 列出命令表全集，argv 与退出码原样透传"
@@ -170,16 +170,16 @@ note = "命令名与路径的唯一声明在 tools/commands.tsv"
 
 [[module]]
 code = "R1"
-name = "桌面体验追新"
+name = "UKUI 桌面适配（前置）"
 scope = "deferred"
 entry = "-"
 ok = "-"
 fail = "-"
-note = "0.0.6 起承接：UKUI 4.24 自建闭包按可行性启动条件立项"
+note = "0.0.6 起承接：UKUI 4.24 适配前置随可行性启动条件立项"
 
 [[module]]
 code = "R2"
-name = "桌面体验自建闭包"
+name = "UKUI 桌面开发（主体）"
 scope = "deferred"
 entry = "-"
 ok = "-"
