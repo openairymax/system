@@ -1,6 +1,6 @@
 # ===========================================================================
 # agent-linux (AirymaxOS) system submodule CMakeLists.txt
-# 构建入口：airymaxmon + metrics + tracing + logging + health + perf
+# 构建入口：airymaxmon + obs（token / mem / perf / ebpf）
 # 决策 F1：最小可编译骨架（非桩）
 # ===========================================================================
 
