@@ -24,13 +24,20 @@
 // 没有快照可标时，才把错误原文留在状态面。注入计数（`cap_used` /
 // `stc_total`）缺失时单列 `inject=unknown`——矩阵要求这一格一直可见。
 //
+// 每条契约命令都有等待上限。外部命令是黑盒，机器被占满或命令自身挂住时
+// 可以长时间不回；没有上限时状态面一直不落屏，屏幕上没有一行能说明是在
+// 读、还是坏了。有上限时最坏是四条各留一行超时，用户知道卡在哪条命令上。
+//
 // SSoT: 0.0.5 方案 §2.3 四个冻结契约、§14 状态面。
 // ===========================================================================
 
 //! 状态面：四份契约读数的只读摘要。
 
-use std::io;
-use std::process::Command;
+use std::io::{self, Read};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use airy_adapters::disk::{self, InstallState, Topo, Verdict};
 use airy_adapters::model::{self, Reason, State as ModelState};
@@ -325,32 +332,67 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
+/// 一条契约命令的等待上限。
+///
+/// 四条串行最坏 32 秒，远小于实机取证的采集窗口，而正常机器上每条都在
+/// 毫秒级返回；上限只在外部件不回时生效。
+const LIMIT: Duration = Duration::from_secs(8);
+
 /// 执行一条只读契约命令并收下 stdout。
 ///
 /// 载荷本身就是结论，退出码只是给 shell 的摘要（0 完整、3 部分、1 不可用），
 /// 三者都带载荷。只有载荷缺席才把退出码当失败原因：那时能把「命令没跑起来」
 /// 与「机器处于降级」区分开。
 fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
-    let out = Command::new(bin).args(args).output().map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            Refusal::invalid(format!("{bin} 未安装"))
-        } else {
-            Refusal::invalid(format!("{bin} 无法执行：{err}"))
-        }
-    })?;
-    if !out.stdout.is_empty() {
-        return Ok(out.stdout);
+    run_at(bin, args, LIMIT)
+}
+
+/// 同上，等待上限可注入；回归用例用短上限造「命令不回」的现场。
+fn run_at(bin: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, Refusal> {
+    let mut child = spawn(bin, args)?;
+    let pipe = child.stdout.take().expect("stdout 已接管");
+    let payload = drain(pipe, bin, limit)?;
+    let _ = child.kill();
+    let code = child.wait().map(|st| st.code().unwrap_or(-1)).unwrap_or(-1);
+    judge(bin, payload, code)
+}
+
+/// 起一条只读命令，stdout 单独接管。
+fn spawn(bin: &str, args: &[&str]) -> Result<Child, Refusal> {
+    Command::new(bin)
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => Refusal::invalid(format!("{bin} 未安装")),
+            _ => Refusal::invalid(format!("{bin} 无法执行：{err}")),
+        })
+}
+
+/// 收到 EOF 或超过上限为止；读在旁路线程里，载荷再大也不会把上限拖住。
+fn drain(mut pipe: ChildStdout, bin: &str, limit: Duration) -> Result<Vec<u8>, Refusal> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx.recv_timeout(limit)
+        .map_err(|_| Refusal::invalid(format!("{bin} {} 秒内未返回", limit.as_secs_f64())))
+}
+
+/// 载荷缺席时把退出码写进失败原因，有载荷则原样交付。
+fn judge(bin: &str, payload: Vec<u8>, code: i32) -> Result<Vec<u8>, Refusal> {
+    if payload.is_empty() {
+        return Err(Refusal::invalid(format!("{bin} 退出码 {code} 且无输出")));
     }
-    Err(Refusal::invalid(format!(
-        "{bin} 退出码 {} 且无输出",
-        out.status.code().unwrap_or(-1)
-    )))
+    Ok(payload)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{disk_summary, disk_text_of, item, model_token};
-    use super::{grade_word, inject_word, probe_text, probe_word, run, yes_no};
+    use super::{grade_word, inject_word, probe_text, probe_word, run, run_at, yes_no};
     use airy_adapters::disk::{Bus, Disk, Fs, Install, InstallState, Part};
     use airy_adapters::disk::{Role, Status as DiskStatus, Table, Topo, Verdict};
     use airy_adapters::model::{Backend, Reason};
@@ -359,6 +401,7 @@ mod tests {
     use airy_adapters::rtcap::Grade;
     use intent::Refusal;
     use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_failed_read_becomes_text_instead_of_vanishing() {
@@ -460,6 +503,15 @@ mod tests {
     fn a_payload_outweighs_its_summary_code() {
         let raw = run("sh", &["-c", "printf '{}'; exit 3"]).expect("载荷");
         assert_eq!(raw, b"{}");
+    }
+
+    /// 不回的命令不能把状态面留在空状态：到上限就落一行超时。
+    #[test]
+    fn a_silent_command_cannot_hold_the_face() {
+        let started = Instant::now();
+        let err = run_at("sleep", &["30"], Duration::from_millis(120)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(err.detail().contains("未返回"), "{}", err.detail());
     }
 
     /// 磁盘一格：拓扑、盘数、分区数与安装比对都要在摘要里。
