@@ -20,7 +20,7 @@
  *   SIGINT/SIGTERM 与到时退出走同一释放路径，不留悬挂 link。
  *
  * 命令行：
- *   airy-probe [--object PATH] [--seconds N]
+ *   airy-bpf [--object PATH] [--seconds N]
  *   --seconds 为 0 时持续运行到收到信号。
  *
  * 相关文档：
@@ -145,7 +145,7 @@ static int attach_all(struct bpf_object *obj, struct bpf_link **links)
 
 	for (i = 0; i < AIRY_LINK_NR; i++) {
 		if (attach_one(obj, &spec[i], &links[n])) {
-			fprintf(stderr, "airy-probe: 挂载 %s 失败: %s\n",
+			fprintf(stderr, "airy-bpf: 挂载 %s 失败: %s\n",
 				spec[i].prog, strerror(errno));
 			break;
 		}
@@ -195,7 +195,7 @@ static void dump_stats(struct bpf_object *obj)
 		return;
 	for (key = 0; key < AIRY_STAT_NR; key++) {
 		if (stat_sum(map, key, &val) == 0)
-			printf("airy-probe: stat %s=%llu\n", names[key],
+			printf("airy-bpf: stat %s=%llu\n", names[key],
 			       (unsigned long long)val);
 	}
 }
@@ -250,7 +250,7 @@ static int parse(const char **path, int *secs, int argc, char **argv)
 				return -1;
 			*secs = (int)val;
 		} else {
-			fprintf(stderr, "airy-probe: 未知参数 %s\n", argv[i]);
+			fprintf(stderr, "airy-bpf: 未知参数 %s\n", argv[i]);
 			return -1;
 		}
 	}
@@ -270,12 +270,12 @@ static int run(struct bpf_object *obj, int secs)
 	n = AIRY_LINK_NR;
 	map = bpf_object__find_map_by_name(obj, "airy_events");
 	if (!map) {
-		fprintf(stderr, "airy-probe: 缺少 airy_events map\n");
+		fprintf(stderr, "airy-bpf: 缺少 airy_events map\n");
 		goto out;
 	}
 	rb = ring_buffer__new(bpf_map__fd(map), evt_cb, NULL, NULL);
 	if (!rb) {
-		fprintf(stderr, "airy-probe: ringbuf 创建失败: %s\n",
+		fprintf(stderr, "airy-bpf: ringbuf 创建失败: %s\n",
 			strerror(errno));
 		goto out;
 	}
@@ -284,7 +284,7 @@ static int run(struct bpf_object *obj, int secs)
 	while (!g_stop) {
 		ret = ring_buffer__poll(rb, 200);
 		if (ret < 0 && ret != -EINTR) {
-			fprintf(stderr, "airy-probe: ringbuf 轮询失败: %s\n",
+			fprintf(stderr, "airy-bpf: ringbuf 轮询失败: %s\n",
 				strerror(-ret));
 			rc = 1;
 			break;
@@ -311,7 +311,7 @@ int main(int argc, char **argv)
 	long err;
 
 	if (parse(&path, &secs, argc, argv)) {
-		fprintf(stderr, "用法: airy-probe [--object PATH] "
+		fprintf(stderr, "用法: airy-bpf [--object PATH] "
 			"[--seconds N]\n");
 		return 5;
 	}
@@ -327,17 +327,17 @@ int main(int argc, char **argv)
 	obj = bpf_object__open_file(path, NULL);
 	err = libbpf_get_error(obj);
 	if (err) {
-		fprintf(stderr, "airy-probe: 打开 %s 失败: %s\n", path,
+		fprintf(stderr, "airy-bpf: 打开 %s 失败: %s\n", path,
 			strerror((int)-err));
 		return 1;
 	}
 	if (bpf_object__load(obj)) {
-		fprintf(stderr, "airy-probe: 加载失败，诊断见 %s\n",
+		fprintf(stderr, "airy-bpf: 加载失败，诊断见 %s\n",
 			AIRY_BPF_LOG);
 		bpf_object__close(obj);
 		return 1;
 	}
-	printf("airy-probe: object=%s seconds=%d\n", path, secs);
+	printf("airy-bpf: object=%s seconds=%d\n", path, secs);
 	rc = run(obj, secs);
 	dump_stats(obj);
 	bpf_object__close(obj);

@@ -20,7 +20,7 @@ system 子仓的可观测性分两层：内核把计量与故障发布成只读�
 | `airy-token` | `obs/token/airy_token.c` | `/proc/airy/agents/<id>/token_stats`、`/dev/airy_token` |
 | `airy-mem` | `obs/mem/airy_mem.c` | `/proc/airy/agents/<id>/memory_stats`、`/dev/airy_mem` |
 | `airy-perf` | `obs/perf/airy_perf.c` | 上游 `perf` 的 stat/record/report |
-| `airy-probe` | `obs/ebpf/airy_probe.c` | eBPF 十程序：四边界入口/返回与两个追踪点 |
+| `airy-bpf` | `obs/ebpf/airy_bpf.c` | eBPF 十程序：四边界入口/返回与两个追踪点 |
 | `airymaxmon` | `monitoring/airymaxmon.c` | `/proc/airy/fault_log`、`/sys/airy/ipc/stats`、`/sys/airy/sched/stats` |
 
 `obs/common/obs_view.c` 承担「键: 值」逐行文本的解析与 JSON 渲染：字段
@@ -52,7 +52,7 @@ system 子仓的可观测性分两层：内核把计量与故障发布成只读�
                     ▼
 ┌──────────────────────────────────────────────┐
 │ 用户态取数                                    │
-│   airy-token  airy-mem  airy-perf  airy-probe │
+│   airy-token  airy-mem  airy-perf  airy-bpf   │
 │   airymaxmon                                  │
 └───────────────────┬──────────────────────────┘
                     │
@@ -95,7 +95,7 @@ system 子仓的可观测性分两层：内核把计量与故障发布成只读�
 - `airy-token`：token 快照读取、预算与报告写入
 - `airy-mem`：内存计量快照读取
 - `airy-perf`：`perf` 的 stat/record/report 编排，stat 落 CSV
-- `airy-probe`：eBPF 十程序加载，事件按 JSON 行输出
+- `airy-bpf`：eBPF 十程序加载，事件按 JSON 行输出
 - `airymaxmon`：每秒一行汇总故障环、IPC 与调度
 
 尚未交付、仓库内也没有对应目录：Prometheus 导出、OTLP 上报、结构化

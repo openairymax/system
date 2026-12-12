@@ -7,8 +7,12 @@
 #   cmake -S system/obs/ebpf -B <临时目录> && cmake --build <临时目录>
 #
 # 产物：
-#   airy-probe        加载器，安装到 bin/
+#   airy-bpf          加载器，安装到 bin/
 #   airy_probe.bpf.o  探针字节码，安装到 lib/airymaxos/bpf/（OS-STD-OBS-014）
+#
+# 加载器不叫 airy-probe：那个名字属于装机后的探针查询命令（Python，
+# system/services/airymax_probe），两者职责不同，重名会让装机侧无法区分
+# 「查探针状态」与「挂载字节码」。
 #
 # 编译参数按 OS-OBS-015 固定 -O2 -g -target bpf；字节码不含架构相关偏移，
 # 四架构共用同一份对象，加载器按本机架构构建。
@@ -39,10 +43,10 @@ if(AIRY_MULTIARCH AND EXISTS "/usr/include/${AIRY_MULTIARCH}/asm/types.h")
 	list(APPEND AIRY_BPF_CFLAGS "-idirafter" "/usr/include/${AIRY_MULTIARCH}")
 endif()
 
-add_executable(airy-probe airy_probe.c)
-target_compile_options(airy-probe PRIVATE
+add_executable(airy-bpf airy_bpf.c)
+target_compile_options(airy-bpf PRIVATE
 	-Wall -Wextra -Werror -D_GNU_SOURCE)
-target_link_libraries(airy-probe PRIVATE PkgConfig::LIBBPF)
+target_link_libraries(airy-bpf PRIVATE PkgConfig::LIBBPF)
 
 add_custom_command(
 	OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/airy_probe.bpf.o
@@ -54,9 +58,9 @@ add_custom_command(
 	COMMENT "编译 eBPF 探针字节码"
 	VERBATIM)
 
-add_custom_target(airy-bpf ALL
+add_custom_target(bpf_obj ALL
 	DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/airy_probe.bpf.o)
 
-install(TARGETS airy-probe RUNTIME DESTINATION bin)
+install(TARGETS airy-bpf RUNTIME DESTINATION bin)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/airy_probe.bpf.o
 	DESTINATION lib/airymaxos/bpf)
