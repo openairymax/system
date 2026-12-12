@@ -1,7 +1,7 @@
 # 可观测性总体设计
 
 > **子仓**：`system/`
-> **范围**：monitoring + metrics + tracing + logging + health + perf
+> **范围**：monitoring + obs（token / mem / perf / ebpf）
 > **设计文档**：`docs/docs-linux/10-architecture/07-directory-structure.md` §4.7
 
 Copyright (c) 2025-2026 SPHARX Ltd. All Rights Reserved.
@@ -12,106 +12,99 @@ License: GPL-2.0-only
 
 ## 1. 设计目标
 
-system 子仓提供 AirymaxOS 的端到端可观测性，覆盖三大支柱：
+system 子仓的可观测性分两层：内核把计量与故障发布成只读节点，用户态
+工具按节点取数、渲染与编排。两层之间只有节点名这一份契约。
 
-| 支柱 | 组件 | 数据源 | 输出 |
-|------|------|--------|------|
-| Metrics | `metrics/` | `/proc/airy/status`、内核计数器 | Prometheus HTTP :9100 |
-| Tracing | `tracing/` | tracepoint、kfifo 事件 | OpenTelemetry OTLP |
-| Logging | `logging/` | `printk`、`dmesg`、daemon stderr | 结构化 JSON 日志 |
+| 入口 | 源码 | 数据源 |
+|------|------|--------|
+| `airy-token` | `obs/token/airy_token.c` | `/proc/airy/agents/<id>/token_stats`、`/dev/airy_token` |
+| `airy-mem` | `obs/mem/airy_mem.c` | `/proc/airy/agents/<id>/memory_stats`、`/dev/airy_mem` |
+| `airy-perf` | `obs/perf/airy_perf.c` | 上游 `perf` 的 stat/record/report |
+| `airy-probe` | `obs/ebpf/airy_probe.c` | eBPF 十程序：四边界入口/返回与两个追踪点 |
+| `airymaxmon` | `monitoring/airymaxmon.c` | `/proc/airy/fault_log`、`/sys/airy/ipc/stats`、`/sys/airy/sched/stats` |
 
-外加：
+`obs/common/obs_view.c` 承担「键: 值」逐行文本的解析与 JSON 渲染：字段
+集合按内核顺序透出，工具侧不再各抄一份。
 
-| 辅助 | 组件 | 用途 |
+## 2. 内核观测面
+
+| 节点 | 内容 | 权限 |
 |------|------|------|
-| Monitoring | `monitoring/` (airymaxmon) | 实时控制台监控 |
-| Health | `health/` | 心跳与就绪检查 |
-| Perf | `perf/` | ftrace / perf 性能分析 |
-| Sysdump | `sysdump/` | 故障现场快照 |
+| `/proc/airy/fault_log` | 首行 `pending`/`lost`，其后每行 `序号 Agent 故障码 时间戳` | 0444 |
+| `/proc/airy/agents/<id>/token_stats` | token 计量快照 | 0444 |
+| `/proc/airy/agents/<id>/memory_stats` | 内存计量快照 | 0444 |
+| `/sys/airy/ipc/stats` | 快慢路径命中、`error`、`backpressure`、`fast_ratio_pct` | 0444 |
+| `/sys/airy/sched/stats` | `total` 与按策略分派计数 | 0444 |
+| `/sys/airy/{sec,superv,daemons,events,log,version}` | 安全、监督、守护、事件、日志与版本 | 0444 |
 
-## 2. 数据流
+内核从未发布 `/proc/airy/status`。0.0.5 之前本文件与 `airymaxmon`、`agentctl`
+按该名编写，现按上表的真实节点订正。
+
+## 3. 数据流
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│ AirymaxOS 内核（kernel/）                                        │
-│   - security/airy/airy_lsm.c     → /proc/airy/status            │
-│   - cognition/coreloopthree/      → kfifo 事件                  │
-│   - kernel/superv/                → die_notifier                │
-└──────────────────────┬──────────────────────────────────────────┘
-                       │
-            ┌──────────┴──────────┐
-            │                     │
-            ▼                     ▼
-┌────────────────────┐   ┌────────────────────┐
-│ /proc/airy/status  │   │ tracepoint / kfifo │
-└─────────┬──────────┘   └──────────┬─────────┘
-          │                         │
-          ▼                         ▼
-┌────────────────────┐   ┌────────────────────┐
-│ airymaxmon         │   │ tracing/           │
-│ (monitoring/)      │   │ (OpenTelemetry)    │
-└─────────┬──────────┘   └──────────┬─────────┘
-          │                         │
-          ▼                         ▼
-┌────────────────────┐   ┌────────────────────┐
-│ stdout / stderr    │   │ OTLP collector     │
-└────────────────────┘   └────────────────────┘
-          │
-          ▼
-┌────────────────────┐
-│ metrics/           │
-│ (Prometheus)       │
-└─────────┬──────────┘
-          │
-          ▼
-┌────────────────────┐
-│ HTTP :9100/metrics │
-└────────────────────┘
+┌──────────────────────────────────────────────┐
+│ 内核 kernel/kernel/obs/                       │
+│   fault_log、agents/<id>/{token,memory}_stats │
+│   sys/airy/{ipc,sched,sec,superv,...}         │
+└───────────────────┬──────────────────────────┘
+                    │ 只读节点
+                    ▼
+┌──────────────────────────────────────────────┐
+│ 用户态取数                                    │
+│   airy-token  airy-mem  airy-perf  airy-probe │
+│   airymaxmon                                  │
+└───────────────────┬──────────────────────────┘
+                    │
+                    ▼
+        终端输出 / JSON 行 / CSV
 ```
 
-## 3. 关键指标定义
+## 4. 关键指标定义
 
 | 指标 | 类型 | 来源 | 说明 |
 |------|------|------|------|
-| `airy_agents_total` | gauge | `/proc/airy/status` | 当前 Agent 总数 |
-| `airy_agents_active` | gauge | 同上 | 活跃 Agent 数 |
-| `airy_faults_total` | counter | 同上 | 累计故障数 |
-| `airy_ipc_messages_total` | counter | 同上 | 累计 IPC 消息数 |
-| `airy_cog_loops_total` | counter | cognition kthread | CoreLoopThree 循环数 |
-| `airy_mr_l1_alloc_total` | counter | memory kmem_cache | L1 hot 记录分配数 |
+| `fault_pending` | gauge | `/proc/airy/fault_log` 首行 | 待 `macro_d` 消费的故障事件数 |
+| `fault_lost` | counter | 同上 | A-UEF 环丢弃的事件数，非零即 CRITICAL |
+| `ipc_error` | counter | `/sys/airy/ipc/stats` | 快慢路径失败次数 |
+| `ipc_backpressure` | counter | 同上 | 邮箱满导致的背压次数 |
+| `ipc_fast_pct` | gauge | 同上 | 快路径命中占全部命中的百分比 |
+| `sched_total` | counter | `/sys/airy/sched/stats` | 调度分派总数，另附按策略计数 |
+| token / memory 计量 | per-Agent | `/proc/airy/agents/<id>/*` | 由 `airy-token`、`airy-mem` 读取 |
 
-## 4. [SC] 依赖
-
-可观测性组件依赖以下 [SC] 头文件：
+## 5. [SC] 依赖
 
 | [SC] 头文件 | 用途 |
 |-------------|------|
 | `error.h` | 故障码常量（AIRY_FAULT_*） |
-| `lsm_types.h` | Agent 上限（AIRY_CAP_MAX_AGENTS） |
-| `ipc.h` | IPC 消息统计（opcode / magic） |
+| `token.h` | token 计量与预算 ioctl |
 | `memory_types.h` | 内存层级（AIRY_MEM_*） |
-| `cognition_types.h` | 认知阶段（AIRY_COG_*） |
+| `ipc.h` | A-IPC 消息头与 magic |
 
-## 5. IRON-9 同源关系
+## 6. IRON-9 同源关系
 
 | 层级 | 实体 | 说明 |
 |------|------|------|
-| `[SC]` | 故障码 / Agent 上限 / IPC magic | 与 agentrt 共享 |
-| `[IND]` | airymaxmon + metrics + tracing 实现 | agent-linux 专属 |
+| `[SC]` | 故障码 / IPC magic / 计量头 | 与 agentrt 共享 |
+| `[IND]` | token、mem、perf、ebpf、airymaxmon 实现 | agent-linux 专属 |
 
-## 6. 当前实现状态
+## 7. 当前实现状态
 
-0.1.1 版本中可观测性仅 `airymaxmon` 可编译：
+下列五个入口在本仓内都有源码与 CMake 目标：
 
-- ✅ airymaxmon：每秒读取 `/proc/airy/status` + 健康度评估
-- ⏳ metrics：Prometheus 导出（1.0.1）
-- ⏳ tracing：OpenTelemetry 上报（1.0.1）
-- ⏳ logging：结构化 JSON 日志（1.0.1）
-- ⏳ health：心跳检查（1.0.1）
-- ⏳ perf：ftrace 集成（1.0.1）
+- `airy-token`：token 快照读取、预算与报告写入
+- `airy-mem`：内存计量快照读取
+- `airy-perf`：`perf` 的 stat/record/report 编排，stat 落 CSV
+- `airy-probe`：eBPF 十程序加载，事件按 JSON 行输出
+- `airymaxmon`：每秒一行汇总故障环、IPC 与调度
 
-## 7. 变更历史
+尚未交付、仓库内也没有对应目录：Prometheus 导出、OTLP 上报、结构化
+JSON 日志、心跳检查、现场快照。它们属后续版本，本文件不再写成已有
+组件。
+
+## 8. 变更历史
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
 | 0.1.1 | 2026-07-20 | 初始设计文档；airymaxmon 最小可编译实现 |
+| 0.1.1 | 2026-12-12 | 按真实节点重写：去掉未发布的 `/proc/airy/status` 与不存在的组件目录 |
