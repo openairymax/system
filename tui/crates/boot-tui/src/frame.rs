@@ -178,6 +178,8 @@ impl App {
         self.record(Role::System, "状态面");
         self.record(Role::System, face.probe.line());
         self.record(Role::System, face.rt.line());
+        self.record(Role::System, face.disk.line());
+        self.record(Role::System, face.model.line());
         self.scroll.push(String::new());
         self.record(Role::System, "追踪");
         for line in face.trace.lines() {
@@ -1176,6 +1178,14 @@ mod tests {
                 name: "实时",
                 text: "ok".to_owned(),
             },
+            disk: Item {
+                name: "磁盘",
+                text: "ok".to_owned(),
+            },
+            model: Item {
+                name: "服务",
+                text: "ok".to_owned(),
+            },
             trace: View::failed("未安装"),
             reached: true,
             inject: None,
@@ -1191,6 +1201,14 @@ mod tests {
             },
             rt: Item {
                 name: "实时",
+                text: "读取超时".to_owned(),
+            },
+            disk: Item {
+                name: "磁盘",
+                text: "读取超时".to_owned(),
+            },
+            model: Item {
+                name: "服务",
                 text: "读取超时".to_owned(),
             },
             trace: View::failed("读取超时"),

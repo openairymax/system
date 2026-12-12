@@ -3,9 +3,10 @@
 // ===========================================================================
 // 状态面
 //
-// 状态面只回答两个问题：取证面能不能读、实时能力到哪一级。两条都来自
-// 已冻结的 `--json` 契约，本模块只做「起进程、收 stdout、交给适配层」，
-// 不重算任何判据——重算就会与生产侧口径分叉。
+// 状态面回答四个问题：取证面能不能读、实时能力到哪一级、磁盘拓扑与
+// 安装记录是否对得上、模型服务停在哪一档。四条都来自已冻结的 `--json`
+// 契约，本模块只做「起进程、收 stdout、交给适配层」，不重算任何判据——
+// 重算就会与生产侧口径分叉。
 //
 // 失败必须写在脸上。命令不存在、输出不合契约、进程被信号终止，都是状态面
 // 的一行文字，而不是被吞掉后照样显示绿色：开机时看不到原因，用户只能
@@ -26,11 +27,13 @@
 // SSoT: 0.0.5 方案 §2.3 四个冻结契约、§14 状态面。
 // ===========================================================================
 
-//! 状态面：取证面与实时能力的只读摘要。
+//! 状态面：四份契约读数的只读摘要。
 
 use std::io;
 use std::process::Command;
 
+use airy_adapters::disk::{self, InstallState, Topo, Verdict};
+use airy_adapters::model::{self, Reason, State as ModelState};
 use airy_adapters::probe::{Report, State, Stats};
 use airy_adapters::rtcap::{Flag, Grade, Matrix};
 use intent::Refusal;
@@ -60,6 +63,10 @@ pub struct Face {
     pub probe: Item,
     /// 实时能力。
     pub rt: Item,
+    /// 磁盘拓扑与安装记录的比对。
+    pub disk: Item,
+    /// 模型服务的运行判定。
+    pub model: Item,
     /// 追踪事件的逐条轨迹。
     pub trace: View,
     /// 探针是否读成功；失败时 `probe` 是错误文本。
@@ -76,12 +83,14 @@ struct Probe {
     reached: bool,
 }
 
-/// 读取两条状态与轨迹；各自失败互不影响。
+/// 读取四条状态与轨迹；各自失败互不影响。
 pub fn read() -> Face {
     let probe = probe_face();
     Face {
         probe: probe.item,
         rt: item("实时", rt_text()),
+        disk: item("磁盘", disk_text()),
+        model: item("服务", model_text()),
         trace: probe.trace,
         reached: probe.reached,
         inject: probe.inject,
@@ -98,6 +107,14 @@ pub fn failed(why: &str) -> Face {
         },
         rt: Item {
             name: "实时",
+            text: text.clone(),
+        },
+        disk: Item {
+            name: "磁盘",
+            text: text.clone(),
+        },
+        model: Item {
+            name: "服务",
             text: text.clone(),
         },
         trace: View::failed(&text),
@@ -183,6 +200,97 @@ fn rt_text() -> Result<String, Refusal> {
     ))
 }
 
+/// 磁盘摘要：拓扑、盘数、分区数与安装记录比对。
+fn disk_text() -> Result<String, Refusal> {
+    disk_text_of("airy-disk")
+}
+
+/// 同上，命令名可注入，缺席命令的用例据此造环境。
+fn disk_text_of(bin: &str) -> Result<String, Refusal> {
+    let raw = run(bin, &["status", "--json"])?;
+    disk::Status::parse(&raw).map(|status| disk_summary(&status))
+}
+
+/// 磁盘载荷折成一行：安装段与结论都在，缺字段已由解析拦下。
+fn disk_summary(status: &disk::Status) -> String {
+    let parts: usize = status.disks.iter().map(|drive| drive.parts.len()).sum();
+    format!(
+        "{} · 盘 {} · 分区 {} · 安装 {} · 结论 {}",
+        topo_word(status.kind),
+        status.disks.len(),
+        parts,
+        install_word(status.install.state),
+        verdict_word(status.install.verdict),
+    )
+}
+
+/// 模型服务摘要：状态与原因。
+fn model_text() -> Result<String, Refusal> {
+    let raw = run("airy-model", &["status", "--json"])?;
+    model::Status::parse(&raw).map(|status| model_token(&status))
+}
+
+/// 与生产侧同形的状态 token；无原因时只剩枚举值本身。
+fn model_token(status: &model::Status) -> String {
+    let state = state_token(status.state);
+    let Some(reason) = status.reason else {
+        return state.to_owned();
+    };
+    format!("{state}:{}", reason_token(reason))
+}
+
+/// 拓扑种类的词。
+fn topo_word(kind: Topo) -> &'static str {
+    match kind {
+        Topo::Empty => "无盘",
+        Topo::Single => "单盘",
+        Topo::Multi => "多盘",
+        Topo::DualBoot => "双系统",
+    }
+}
+
+/// 安装记录状态的词。
+fn install_word(state: InstallState) -> &'static str {
+    match state {
+        InstallState::Absent => "无记录",
+        InstallState::Invalid => "损坏",
+        InstallState::Ok => "有记录",
+    }
+}
+
+/// 记录与现场关系的词。
+fn verdict_word(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Match => "一致",
+        Verdict::Mismatch => "不一致",
+        Verdict::Absent => "无记录",
+        Verdict::Invalid => "记录无效",
+    }
+}
+
+/// 运行状态的稳定 token，与生产侧逐字一致。
+fn state_token(state: ModelState) -> &'static str {
+    match state {
+        ModelState::Ready => "ready",
+        ModelState::Degraded => "degraded",
+        ModelState::Failed => "failed",
+    }
+}
+
+/// 降级原因的稳定 token；原样上屏，不做改写。
+fn reason_token(reason: Reason) -> &'static str {
+    match reason {
+        Reason::NoAccel => "no-accel",
+        Reason::NoRuntime => "no-runtime",
+        Reason::NoModel => "no-model",
+        Reason::NoManifest => "no-manifest",
+        Reason::ManifestUnreadable => "manifest-unreadable",
+        Reason::DigestMismatch => "digest-mismatch",
+        Reason::AssetCorrupt => "asset-corrupt",
+        Reason::StateUnwritable => "state-unwritable",
+    }
+}
+
 /// 取证面结论的词。
 fn probe_word(state: State) -> &'static str {
     match state {
@@ -234,7 +342,12 @@ fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{grade_word, inject_word, item, probe_word, run, yes_no};
+    use super::{disk_summary, disk_text_of, item, model_token};
+    use super::{grade_word, inject_word, probe_word, run, yes_no};
+    use airy_adapters::disk::{Bus, Disk, Fs, Install, InstallState, Part};
+    use airy_adapters::disk::{Role, Status as DiskStatus, Table, Topo, Verdict};
+    use airy_adapters::model::{Backend, Reason};
+    use airy_adapters::model::{State as ModelState, Status as ModelStatus};
     use airy_adapters::probe::{Avail, State, Stats};
     use airy_adapters::rtcap::Grade;
     use intent::Refusal;
@@ -303,5 +416,96 @@ mod tests {
     fn a_payload_outweighs_its_summary_code() {
         let raw = run("sh", &["-c", "printf '{}'; exit 3"]).expect("载荷");
         assert_eq!(raw, b"{}");
+    }
+
+    /// 磁盘一格：拓扑、盘数、分区数与安装比对都要在摘要里。
+    #[test]
+    fn a_disk_read_names_topology_and_install() {
+        let status = DiskStatus {
+            schema: 1,
+            kind: Topo::Single,
+            disks: vec![drive(2)],
+            install: install(InstallState::Ok, Verdict::Match),
+        };
+        let text = disk_summary(&status);
+        assert!(text.contains("单盘"), "{text}");
+        assert!(text.contains("盘 1"), "{text}");
+        assert!(text.contains("分区 2"), "{text}");
+        assert!(text.contains("安装 有记录"), "{text}");
+        assert!(text.contains("结论 一致"), "{text}");
+    }
+
+    /// 降级必须带上原因原文。
+    #[test]
+    fn a_degraded_model_carries_its_reason() {
+        let status = ModelStatus {
+            state: ModelState::Degraded,
+            backend: Backend::Cpu,
+            reason: Some(Reason::NoAccel),
+            digest: String::new(),
+        };
+        assert_eq!(model_token(&status), "degraded:no-accel");
+    }
+
+    /// 原因缺失时只剩枚举值本身，不补一个猜的词。
+    #[test]
+    fn a_degraded_model_without_reason_keeps_its_token() {
+        let status = ModelStatus {
+            state: ModelState::Degraded,
+            backend: Backend::Cpu,
+            reason: None,
+            digest: String::new(),
+        };
+        assert_eq!(model_token(&status), "degraded");
+    }
+
+    /// 命令不存在时原因写在格子文本里，不吞成正常。
+    #[test]
+    fn a_missing_disk_command_is_named_on_its_line() {
+        let entry = item("磁盘", disk_text_of("airy-absent-disk"));
+        assert_eq!(entry.line(), "磁盘  airy-absent-disk 未安装");
+    }
+
+    /// 一块带 `parts` 个分区的盘。
+    fn drive(parts: usize) -> Disk {
+        Disk {
+            name: "sda".to_owned(),
+            size: 1,
+            bus: Bus::Sata,
+            table: Table::Gpt,
+            ro: false,
+            removable: false,
+            model: String::new(),
+            serial: String::new(),
+            parts: (0..parts).map(|_| part()).collect(),
+        }
+    }
+
+    /// 一个系统分区。
+    fn part() -> Part {
+        Part {
+            name: "sda1".to_owned(),
+            size: 1,
+            fs: Fs::Ext4,
+            mount: None,
+            label: None,
+            partuuid: None,
+            role: Role::System,
+        }
+    }
+
+    /// 一份安装期选盘记录。
+    fn install(state: InstallState, verdict: Verdict) -> Install {
+        Install {
+            state,
+            verdict,
+            diff: Vec::new(),
+            disk: "sda".to_owned(),
+            bytes: 1,
+            bus: "-".to_owned(),
+            firmware: "uefi".to_owned(),
+            layout: "single".to_owned(),
+            medium: "disk".to_owned(),
+        }
     }
 }
