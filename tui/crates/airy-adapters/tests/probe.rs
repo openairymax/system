@@ -3,7 +3,7 @@
 // ===========================================================================
 // airy-probe 契约的样张测试
 //
-// 样张是 0.0.4 在目标机上的实测输出，字段一个不改。测试先钉住每个字段的
+// 样张是 0.0.5 在目标机上的实测输出，字段一个不改。测试先钉住每个字段的
 // 读法，再验证读不懂的 token 与缺字段都被拒绝——探针是排障入口，把新原因
 // 静默显示成旧原因比直接报错更危险。
 // ===========================================================================
@@ -18,8 +18,9 @@ const SAMPLE: &str = include_str!("golden/probe-status.json");
 fn report_fixture() {
     let report = Report::parse(SAMPLE.as_bytes()).expect("样张可解析");
     assert_eq!(report.probe, "airy-probe");
-    assert_eq!(report.version, "0.0.4");
+    assert_eq!(report.version, "0.0.5");
     assert_eq!(report.mode, Mode::Status);
+    assert_eq!(report.tracefs, "/sys/kernel/tracing");
     assert_eq!(report.state, State::Blocked);
     assert_eq!(report.readable, 0);
     assert_eq!(report.total, 10);

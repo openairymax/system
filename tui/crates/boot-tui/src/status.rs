@@ -170,9 +170,12 @@ fn inject_word(stats: &Stats) -> Option<&'static str> {
 }
 
 /// 取证面摘要。
+///
+/// 结论不是「正常」时补上 tracefs 根：缺项只说缺几条，不告诉人去哪个
+/// 挂载点查；正常时不占宽度，那一行留给计数。
 fn probe_text(report: &Report) -> String {
     let open = report.channels.iter().filter(|chan| chan.writable).count();
-    format!(
+    let base = format!(
         "{} · 事件 {}/{} · 通道 {}/{} · 见证{}",
         probe_word(report.state),
         report.readable,
@@ -180,7 +183,11 @@ fn probe_text(report: &Report) -> String {
         open,
         report.channels.len(),
         yes_no(report.witnessed),
-    )
+    );
+    if report.state == State::Ok {
+        return base;
+    }
+    format!("{base} · {}", report.tracefs)
 }
 
 /// 实时能力摘要。
@@ -343,12 +350,12 @@ fn run(bin: &str, args: &[&str]) -> Result<Vec<u8>, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::{disk_summary, disk_text_of, item, model_token};
-    use super::{grade_word, inject_word, probe_word, run, yes_no};
+    use super::{grade_word, inject_word, probe_text, probe_word, run, yes_no};
     use airy_adapters::disk::{Bus, Disk, Fs, Install, InstallState, Part};
     use airy_adapters::disk::{Role, Status as DiskStatus, Table, Topo, Verdict};
     use airy_adapters::model::{Backend, Reason};
     use airy_adapters::model::{State as ModelState, Status as ModelStatus};
-    use airy_adapters::probe::{Avail, State, Stats};
+    use airy_adapters::probe::{Avail, Report, State, Stats};
     use airy_adapters::rtcap::Grade;
     use intent::Refusal;
     use std::collections::BTreeMap;
@@ -364,6 +371,39 @@ mod tests {
         assert_eq!(probe_word(State::Ok), "正常");
         assert_eq!(probe_word(State::Partial), "部分");
         assert_eq!(probe_word(State::Blocked), "不可用");
+    }
+
+    /// 取证面不全时把探针找过的根带上：缺几条之外还要能回答「查哪儿」。
+    #[test]
+    fn a_blocked_probe_names_the_root_it_looked_in() {
+        let text = probe_text(&report(State::Blocked));
+        assert!(text.contains("/sys/kernel/tracing"), "{text}");
+    }
+
+    /// 齐全时不带路径，宽度留给计数。
+    #[test]
+    fn a_ready_probe_keeps_its_line_short() {
+        let text = probe_text(&report(State::Ok));
+        assert!(!text.contains("/sys/kernel/tracing"), "{text}");
+    }
+
+    /// 一份最小载荷；字段集与生产侧一致，缺字段会被解析拦下。
+    fn report(state: State) -> Report {
+        let word = match state {
+            State::Ok => "ok",
+            State::Partial => "partial",
+            State::Blocked => "blocked",
+        };
+        let raw = format!(
+            r#"{{"probe": "airy-probe", "version": "0.0.5", "mode": "status",
+            "tracefs": "/sys/kernel/tracing", "state": "{word}", "hint": "-",
+            "readable": 0, "total": 10, "events": [], "missing": [],
+            "channels": [], "attempts": [],
+            "stats": {{"cap_used": null, "stc_total": null, "stc_policies": {{}},
+            "policy": "unavailable", "policy_reason": "missing", "tables": []}},
+            "samples": [], "witnessed": false}}"#
+        );
+        Report::parse(raw.as_bytes()).expect("样例可解析")
     }
 
     #[test]
