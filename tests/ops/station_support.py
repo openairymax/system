@@ -25,6 +25,11 @@ from memory.store import Store as MemoryStore  # noqa: E402
 
 DAY = 1_800_000_000_000_000_000
 
+# 内核为 macro_d 发布的 sysfs 读数。门禁与单测都从这里取期望值，
+# 避免夹具改值后断言各自漂移。
+DAEMON = {"state": "RUNNING", "pid": 4242, "uptime_ms": 90000,
+          "heartbeat_ms": 1500}
+
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,10 +39,10 @@ def _write(path: Path, text: str) -> None:
 def _monitor(root: Path) -> None:
     folder = root / "sys/airy/daemons/macro_d"
     folder.mkdir(parents=True)
-    for name, value in (("state", "RUNNING"), ("pid", "4242"),
-                        ("uptime_ms", "90000"),
-                        ("last_heartbeat_ms", "1500")):
-        _write(folder / name, value + "\n")
+    for name, key in (("state", "state"), ("pid", "pid"),
+                      ("uptime_ms", "uptime_ms"),
+                      ("last_heartbeat_ms", "heartbeat_ms")):
+        _write(folder / name, str(DAEMON[key]) + "\n")
 
 
 def _logs(root: Path) -> None:

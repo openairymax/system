@@ -49,8 +49,8 @@ class PopulatedTest(unittest.TestCase):
     def test_values(self):
         mon = self.data["monitor"].rows[0]
         self.assertEqual(mon["daemon"], "macro_d")
-        self.assertEqual(mon["state"], "RUNNING")
-        self.assertEqual(mon["heartbeat_ms"], 1500)
+        for key, want in support.DAEMON.items():
+            self.assertEqual(mon[key], want)
         self.assertEqual(self.data["agents"].rows[0]["name"], "alpha")
         self.assertEqual(self.data["alerts"].rows[0]["alert_id"], "A-1")
         self.assertEqual(self.data["incidents"].rows[0]["title"],
