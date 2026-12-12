@@ -377,15 +377,19 @@ mod tests {
     #[test]
     fn a_blocked_probe_names_the_root_it_looked_in() {
         let text = probe_text(&report(State::Blocked));
-        assert!(text.contains("/sys/kernel/tracing"), "{text}");
+        assert!(text.contains(TRACE), "{text}");
     }
 
     /// 齐全时不带路径，宽度留给计数。
     #[test]
     fn a_ready_probe_keeps_its_line_short() {
         let text = probe_text(&report(State::Ok));
-        assert!(!text.contains("/sys/kernel/tracing"), "{text}");
+        assert!(!text.contains(TRACE), "{text}");
     }
+
+    /// 样张里的根取中性值：消费面不得出现系统节点字面量，判据见
+    /// `ci/checks/path_contract.py`。
+    const TRACE: &str = "/tracing";
 
     /// 一份最小载荷；字段集与生产侧一致，缺字段会被解析拦下。
     fn report(state: State) -> Report {
@@ -396,7 +400,7 @@ mod tests {
         };
         let raw = format!(
             r#"{{"probe": "airy-probe", "version": "0.0.5", "mode": "status",
-            "tracefs": "/sys/kernel/tracing", "state": "{word}", "hint": "-",
+            "tracefs": "{TRACE}", "state": "{word}", "hint": "-",
             "readable": 0, "total": 10, "events": [], "missing": [],
             "channels": [], "attempts": [],
             "stats": {{"cap_used": null, "stc_total": null, "stc_policies": {{}},
