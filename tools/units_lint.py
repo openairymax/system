@@ -52,10 +52,15 @@ SHEBANG = "#!/usr/bin/env bash"
 SPEC = ROOT.parent / "distro" / "specs" / "airymaxos-system.spec"
 
 # agentrt 载荷的在位判据。0.0.4 只交付单元与运行时脚本，12 个
-# /usr/sbin/*_d 与 airyctl 随 0.1.x 的 airymaxos-services 交付；失败模板的
-# ConditionPathExists 与首启脚本的启动门控必须用同一个路径，两处各写一份
-# 判据时，一边改了另一边不动，症状是「缺载荷时仍然拉整栈」。
+# /usr/sbin/*_d 与 airyctl 随 0.1.x 的 airymaxos-services 交付；首启脚本的
+# 启动门控用这个路径。
 PAYLOAD = "/usr/sbin/airyctl"
+
+# 失败处理器驱动的是本包交付的台账命令行，不是 agentrt 的 airyctl：
+# airyctl 不在镜像里，用它当 ExecStart 会让模板在每次 OnFailure 上都以
+# 203/EXEC 失败，把一次失败放大成两条。ConditionPathExists 与 ExecStart
+# 必须指向同一个二进制，缺件时跳过而不是新增一条失败。
+INCIDENT_BIN = "/usr/bin/airy-incident"
 
 SYSTEM_UNITS = frozenset({
     "dbus.service",
@@ -393,25 +398,31 @@ TARGETS: dict[str, Target] = {
 
 # 失败处理模板必须自己先能起来。285H 现场：数据盘挂载失败触发本模板，
 # 本模板因 airyctl 未装、airy 账户不存在而失败，于是「一次失败」变成
-# 「两条 failed 单元」，桌面就绪探针再据此判整机未就绪。0.0.4 只交付
-# 单元接口面，airyctl 与账户属于 agentrt 载荷，尚未进入本版镜像；缺载荷
-# 时报跳过而不是失败，原始失败单元仍在 systemctl --failed 里可见。
+# 「两条 failed 单元」，桌面就绪探针再据此判整机未就绪。两端都在本包内
+# 解决：账户与业务组由 %pre 建，台账由本包的 airy-incident 写；模板
+# 缺件时报跳过而不是失败，原始失败单元仍在 systemctl --failed 里可见。
 TEMPLATES: dict[str, tuple[tuple[str, str, str], ...]] = {
     "airy-incident@.service": (
         ("Unit", "Description", "Handle failure of %i"),
         ("Unit", "After", "%i"),
-        ("Unit", "ConditionPathExists", PAYLOAD),
+        ("Unit", "ConditionPathExists", INCIDENT_BIN),
         ("Service", "Type", "oneshot"),
         ("Service", "TimeoutStartSec", "20"),
         ("Service", "TimeoutStopSec", "10"),
         (
             "Service",
             "ExecStart",
-            "/usr/sbin/airyctl incident create --source systemd"
-            " --unit %i --status failed",
+            f'{INCIDENT_BIN} create --severity P2 --category system'
+            ' --title "unit %i failed" --source systemd --actor systemd',
         ),
         ("Service", "User", "airy"),
         ("Service", "Group", "airy"),
+        ("Service", "StateDirectory", "agentrt/incidents"),
+        ("Service", "StateDirectoryMode", "0750"),
+        ("Service", "NoNewPrivileges", "yes"),
+        ("Service", "ProtectSystem", "strict"),
+        ("Service", "ProtectHome", "yes"),
+        ("Service", "PrivateTmp", "yes"),
     ),
     # 切换实例只做一次状态落盘与回拉，重复执行是幂等的；不给 Restart：
     # 失败时保留现场由调用方决定下一步，自动重试只会把会话状态写乱。

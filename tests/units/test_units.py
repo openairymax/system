@@ -277,12 +277,21 @@ class TemplateCase(UnitsCase):
         self.assert_bad("Conflicts")
 
     def test_incident(self) -> None:
-        self.edit(INCIDENT, "--status failed", "--status ok")
+        self.edit(INCIDENT, "--severity P2", "--severity P5")
+        self.assert_bad("ExecStart")
+
+    def test_incident_payload(self) -> None:
+        """处理器必须驱动本包交付的台账，不能退回未交付的 airyctl。"""
+        self.edit(
+            INCIDENT,
+            "/usr/bin/airy-incident create",
+            "/usr/sbin/airyctl incident create",
+        )
         self.assert_bad("ExecStart")
 
     def test_incident_guard(self) -> None:
-        """缺 airyctl 时模板必须跳过，不能把一次失败放大成两条。"""
-        self.edit(INCIDENT, "ConditionPathExists=/usr/sbin/airyctl\n", "")
+        """缺台账命令行时模板必须跳过，不能把一次失败放大成两条。"""
+        self.edit(INCIDENT, "ConditionPathExists=/usr/bin/airy-incident\n", "")
         self.assert_bad("ConditionPathExists")
 
 

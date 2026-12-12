@@ -1,14 +1,22 @@
 [Unit]
 Description=Handle failure of %i
 After=%i
-ConditionPathExists=/usr/sbin/airyctl
+ConditionPathExists=/usr/bin/airy-incident
 
 [Service]
 Type=oneshot
 # 失败处理器自己不能变成新的无界阻塞：oneshot 缺省超时是 infinity，
-# airyctl 卡住时失败单元的就绪与关机事务会一起停在它身上。
+# airy-incident 卡住时失败单元的就绪与关机事务会一起停在它身上。
 TimeoutStartSec=20
 TimeoutStopSec=10
-ExecStart=/usr/sbin/airyctl incident create --source systemd --unit %i --status failed
+ExecStart=/usr/bin/airy-incident create --severity P2 --category system --title "unit %i failed" --source systemd --actor systemd
+# 台账根与 agentrt 各单元同属 airy；由 systemd 在启动前建好并赋权，
+# 否则首次失败会因 /var/lib/agentrt 尚不存在而写不进去。
 User=airy
 Group=airy
+StateDirectory=agentrt/incidents
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
