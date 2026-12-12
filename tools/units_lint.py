@@ -298,7 +298,6 @@ SERVICES: dict[str, Service] = {
         io_class="realtime",
         io_prio="1",
         extra=(
-            ("Service", "ExecStartPre", "/sbin/modprobe airy_lsm"),
             ("Service", "Nice", "-10"),
             ("Service", "ProtectSystem", "no"),
         ),

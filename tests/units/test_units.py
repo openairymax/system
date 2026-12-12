@@ -30,6 +30,7 @@ FIRSTBOOT = "agentrt-firstboot.service"
 UPDATE_CHECK = "airymax-update-check.service"
 UPDATE_TIMER = "airymax-update-check.timer"
 LLM = "airy-llm.service"
+SEC = "agentrt-sec.service"
 AGENT_SLICE = "airymax-agent.slice"
 DISK_MOUNT = "airy-disk-mount.service"
 DISK_HEALTH = "airy-disk-health.service"
@@ -194,6 +195,16 @@ class ServiceCase(UnitsCase):
             "WantedBy=multi-user.target",
         )
         self.assert_bad("WantedBy")
+
+    def test_sec_lsm(self) -> None:
+        """LSM 编入内核，单元不得再加载镜像里不存在的模块。"""
+        self.edit(
+            SEC,
+            "ExecStart=/usr/sbin/sec_d",
+            "ExecStartPre=/sbin/modprobe airy_lsm\n"
+            "ExecStart=/usr/sbin/sec_d",
+        )
+        self.assert_bad("unexpected directive [Service] ExecStartPre")
 
     def test_startlimit_section(self) -> None:
         """限速键从 [Unit] 挪回 [Service] 必须被拒绝（B50 实测回退 10s）。"""

@@ -13,7 +13,8 @@ StartLimitIntervalSec=300
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStartPre=/sbin/modprobe airy_lsm
+# airy LSM 编入内核（CONFIG_SECURITY_AIRY=y 且列在 CONFIG_LSM 里），
+# 镜像内没有 airy_lsm.ko；sec_d 只读策略，不承担装载。
 ExecStart=/usr/sbin/sec_d --config=/etc/agentrt/sec.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
