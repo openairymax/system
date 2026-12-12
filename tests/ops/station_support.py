@@ -32,11 +32,11 @@ def _write(path: Path, text: str) -> None:
 
 
 def _monitor(root: Path) -> None:
-    folder = root / "sys/airy/monitor/daemons/airymaxmon"
+    folder = root / "sys/airy/daemons/macro_d"
     folder.mkdir(parents=True)
-    for name, value in (("cpu_pct", "12.5"), ("rss_bytes", "4096"),
-                        ("health_score", "98"), ("restart_count", "1"),
-                        ("heartbeat_ms", "1500")):
+    for name, value in (("state", "RUNNING"), ("pid", "4242"),
+                        ("uptime_ms", "90000"),
+                        ("last_heartbeat_ms", "1500")):
         _write(folder / name, value + "\n")
 
 

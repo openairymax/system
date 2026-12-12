@@ -39,7 +39,7 @@ class FrameTest(unittest.TestCase):
 
     def test_content(self):
         text = render.frame(self.snap, Panel.MONITOR, 100, 30)
-        self.assertIn("airymaxmon", text)
+        self.assertIn("macro_d", text)
         self.assertIn("panel=监控", text)
 
     def test_filter(self):

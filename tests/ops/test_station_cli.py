@@ -69,7 +69,7 @@ class ViewTest(Base):
         lines = out.splitlines()
         self.assertEqual(len(lines), 30)
         self.assertTrue(all(len(line) <= 100 for line in lines))
-        self.assertIn("airymaxmon", out)
+        self.assertIn("macro_d", out)
 
     def test_each_panel(self):
         for name, needle in (("logs", "airy-agent"), ("alerts", "A-1"),

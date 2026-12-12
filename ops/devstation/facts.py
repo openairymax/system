@@ -21,7 +21,7 @@ from memory.stats import agent_status
 
 from .model import BadState, Section, now_ns
 
-SYS_DIR = "sys/airy/monitor/daemons"
+SYS_DIR = "sys/airy/daemons"
 LOG_DIR = "var/log/airy"
 CONF_DIR = "etc/agentrt"
 AGENT_DIRS = ("var/lib/agentrt/agents", "var/lib/airy/agents")
@@ -94,7 +94,11 @@ def memory_store(base: Path, block_kb: int = 4):
 
 
 def daemon_rows(base: Path) -> Section:
-    """从 sysfs 读取守护进程指标。"""
+    """从 sysfs 读取内核托管的守护进程状态。
+
+    内核只为经 /dev/airy_superv 绑定的 macro_d 发布节点；其余守护进程的
+    存活归用户态自己掌握，内核不生成节点，这里也不去替它猜。
+    """
     folder = base / SYS_DIR
     if not folder.is_dir():
         return _down("monitor", "缺少 " + SYS_DIR)
@@ -104,11 +108,10 @@ def daemon_rows(base: Path) -> Section:
             continue
         rows.append({
             "daemon": item.name,
-            "cpu_pct": _num(item / "cpu_pct"),
-            "rss_bytes": _num(item / "rss_bytes"),
-            "health_score": _num(item / "health_score"),
-            "restarts": _num(item / "restart_count"),
-            "heartbeat_ms": _num(item / "heartbeat_ms"),
+            "state": (_read(item / "state") or "-").strip() or "-",
+            "pid": _num(item / "pid"),
+            "uptime_ms": _num(item / "uptime_ms"),
+            "heartbeat_ms": _num(item / "last_heartbeat_ms"),
         })
     return _ok("monitor", rows)
 

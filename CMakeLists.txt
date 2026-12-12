@@ -99,6 +99,11 @@ if(BUILD_TESTING)
 			-s ${CMAKE_CURRENT_SOURCE_DIR}/tests/services
 			-p "test_*.py"
 	)
+	add_test(NAME ops-station
+		COMMAND ${Python3_EXECUTABLE} -m unittest discover
+			-s ${CMAKE_CURRENT_SOURCE_DIR}/tests/ops
+			-p "test_*.py"
+	)
 endif()
 
 # ---------------------------------------------------------------------------

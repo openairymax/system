@@ -10,8 +10,7 @@
 from .model import Panel, Snapshot, TITLE
 
 COLS = {
-    "monitor": ("daemon", "cpu_pct", "rss_bytes", "health_score",
-                "restarts", "heartbeat_ms"),
+    "monitor": ("daemon", "state", "pid", "uptime_ms", "heartbeat_ms"),
     "logs": ("ts", "level", "source", "message"),
     "agents": ("id", "name", "state", "score", "grade", "pid"),
     "alerts": ("severity", "state", "source", "agent", "code", "message",
