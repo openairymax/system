@@ -266,6 +266,11 @@ fn handshake(core: &mut Client<State>) -> Result<(), State> {
     if answer.session() != session || answer.seq() != seq {
         return Err(State::Slow);
     }
+    reply_state(core, seq, &answer)
+}
+
+/// 落定 open 应答：只有 ready 前移序号，其余按失败态回报。
+fn reply_state(core: &mut Client<State>, seq: u64, answer: &Answer) -> Result<(), State> {
     match answer.reply() {
         Wire::Ready => {
             core.settle(seq);

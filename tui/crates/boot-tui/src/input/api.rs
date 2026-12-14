@@ -318,16 +318,7 @@ impl Api {
             Ok(intent) => intent,
             Err(err) => return Err(self.bad(Some(&value), shape(&err))),
         };
-        if intent.source.kind != SourceKind::Api {
-            return Err(self.reject(intent.trace_id, Refusal::invalid("source.kind")));
-        }
-        let level = match level_of(peer.uid(), intent.trust.level) {
-            Ok(level) => level,
-            Err(refusal) => return Err(self.reject(intent.trace_id, refusal)),
-        };
-        if let Err(err) = intent.check() {
-            return Err(self.reject(intent.trace_id, refusal_of(err, SourceKind::Api)));
-        }
+        let level = self.confirm(peer, &intent)?;
         if !self.mark(intent.trace_id) {
             return Ok(None);
         }
@@ -338,6 +329,21 @@ impl Api {
             at: self.clock.now(),
             body: RawBody::Structured(value),
         }))
+    }
+
+    /// 校验来源、权限与意图本体；通过后给出对端允许的信任级。
+    fn confirm(&mut self, peer: Peer, intent: &Intent) -> Result<Trust, Reject> {
+        if intent.source.kind != SourceKind::Api {
+            return Err(self.reject(intent.trace_id, Refusal::invalid("source.kind")));
+        }
+        let level = match level_of(peer.uid(), intent.trust.level) {
+            Ok(level) => level,
+            Err(refusal) => return Err(self.reject(intent.trace_id, refusal)),
+        };
+        if let Err(err) = intent.check() {
+            return Err(self.reject(intent.trace_id, refusal_of(err, SourceKind::Api)));
+        }
+        Ok(level)
     }
 
     /// 记录一次受理；同一窗口内重复的 `trace_id` 返回 false。

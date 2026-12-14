@@ -68,15 +68,24 @@ impl Options {
         if self.apply_path(arg, args)? {
             return Ok(());
         }
-        if arg == "--seconds" {
-            self.seconds = parse_seconds(&value(args, arg)?)?;
-            return Ok(());
-        }
-        if arg == "--pcm" {
-            self.pcm = value(args, arg)?;
+        if self.apply_value(arg, args)? {
             return Ok(());
         }
         Err(format!("未知参数: {arg}"))
+    }
+
+    /// 数值与设备型参数；`false` 表示不是这两项之一。
+    fn apply_value<I: Iterator<Item = String>>(
+        &mut self,
+        arg: &str,
+        args: &mut I,
+    ) -> Result<bool, String> {
+        match arg {
+            "--seconds" => self.seconds = parse_seconds(&value(args, arg)?)?,
+            "--pcm" => self.pcm = value(args, arg)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// 路径型参数单独一组，`false` 表示不是这三项之一。

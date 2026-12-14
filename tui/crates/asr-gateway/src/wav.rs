@@ -41,7 +41,7 @@ pub fn decode(raw: &[u8]) -> Result<Pulse, AsrError> {
     check_riff(raw)?;
     let chunks = scan_chunks(raw)?;
     let (tag, channels, rate, bits) = chunks.format.ok_or(AsrError::Field)?;
-    if tag != 1 || channels != 1 || bits != 16 || rate == 0 {
+    if !valid_format((tag, channels, rate, bits)) {
         return Err(AsrError::Field);
     }
     let data = chunks.data.ok_or(AsrError::Field)?;
@@ -49,6 +49,11 @@ pub fn decode(raw: &[u8]) -> Result<Pulse, AsrError> {
         samples: samples_of(data)?,
         rate,
     })
+}
+
+/// 只认工程产出的 16 位单声道 PCM 格式。
+fn valid_format(fmt: (u16, u16, u32, u16)) -> bool {
+    fmt.0 == 1 && fmt.1 == 1 && fmt.3 == 16 && fmt.2 != 0
 }
 
 /// 文件头必须是 RIFF/WAVE，且长度足以容纳一个块头。

@@ -319,19 +319,39 @@ pub enum IpcError {
     Io(std::io::Error),
 }
 
+impl IpcError {
+    /// 帧级错误的稳定说明；会话状态类变体返回 `None`。
+    fn frame_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Json => Some("消息不是合法 JSON"),
+            Self::Long => Some("消息超过 64 KiB"),
+            Self::Field => Some("消息字段取值非法"),
+            _ => None,
+        }
+    }
+
+    /// 会话状态错误的稳定说明；`Io` 交给 `Display` 单独展开。
+    fn state_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Eof => Some("对端已关闭"),
+            Self::Foreign => Some("会话标识不匹配"),
+            Self::Stale => Some("序号未递增"),
+            Self::Phase => Some("请求与当前阶段不符"),
+            Self::Closed => Some("会话已关闭"),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for IpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Json => "消息不是合法 JSON",
-            Self::Long => "消息超过 64 KiB",
-            Self::Field => "消息字段取值非法",
-            Self::Eof => "对端已关闭",
-            Self::Foreign => "会话标识不匹配",
-            Self::Stale => "序号未递增",
-            Self::Phase => "请求与当前阶段不符",
-            Self::Closed => "会话已关闭",
-            Self::Io(error) => return write!(f, "读写失败: {error}"),
-        };
+        if let Self::Io(error) = self {
+            return write!(f, "读写失败: {error}");
+        }
+        let text = self
+            .frame_text()
+            .or_else(|| self.state_text())
+            .unwrap_or("协议错误");
         f.write_str(text)
     }
 }

@@ -67,21 +67,37 @@ impl AsrError {
             _ => Availability::Unavailable,
         }
     }
+
+    /// 清单与模型类失败的稳定说明；其余变体返回 `None`。
+    fn model_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Io | Self::Json => Some("清单或模型不可读"),
+            Self::Field => Some("清单字段取值非法"),
+            Self::Size | Self::Digest => Some("模型与清单不符"),
+            _ => None,
+        }
+    }
+
+    /// 运行期失败的稳定说明；清单与模型类变体返回 `None`。
+    fn runtime_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Empty => Some("识别结果为空"),
+            Self::NoModel => Some("模型不可用"),
+            Self::Device => Some("录音设备不可用"),
+            Self::Capture => Some("语音采集失败"),
+            Self::Socket => Some("本地套接字不可用"),
+            Self::Busy => Some("录音设备忙"),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for AsrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Io | Self::Json => "清单或模型不可读",
-            Self::Field => "清单字段取值非法",
-            Self::Size | Self::Digest => "模型与清单不符",
-            Self::Empty => "识别结果为空",
-            Self::NoModel => "模型不可用",
-            Self::Device => "录音设备不可用",
-            Self::Capture => "语音采集失败",
-            Self::Socket => "本地套接字不可用",
-            Self::Busy => "录音设备忙",
-        };
+        let text = self
+            .model_text()
+            .or_else(|| self.runtime_text())
+            .unwrap_or("语音不可用");
         f.write_str(text)
     }
 }

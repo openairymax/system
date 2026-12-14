@@ -101,12 +101,17 @@ fn sect_of(name: &str) -> Result<Sect, Refusal> {
     }
 }
 
-/// 写入一个键。
-fn apply(theme: &mut Theme, sect: Sect, key: &str, val: &str, at: usize) -> Result<(), Refusal> {
-    let style = match sect {
+/// 分区到可写样式槽的映射。
+fn style_of(theme: &mut Theme, sect: Sect) -> &mut Style {
+    match sect {
         Sect::Bar => &mut theme.bar,
         Sect::Foot => &mut theme.foot,
-    };
+    }
+}
+
+/// 写入一个键。
+fn apply(theme: &mut Theme, sect: Sect, key: &str, val: &str, at: usize) -> Result<(), Refusal> {
+    let style = style_of(theme, sect);
     match key {
         "fg" => style.fg = color_of(val, at)?,
         "bg" => style.bg = color_of(val, at)?,

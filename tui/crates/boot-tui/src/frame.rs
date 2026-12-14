@@ -417,14 +417,7 @@ impl App {
     /// 返回 `false` 只表示 Ctrl-C——退出键在任何层都必须有效。
     fn on_edit_key(&mut self, key: &crate::input::KeyEvent) -> bool {
         if key.mods.ctrl {
-            return match key.code {
-                crate::input::KEY_C => false,
-                crate::input::KEY_BACKSLASH => {
-                    self.open_edit(Mode::Ascii);
-                    true
-                }
-                _ => true,
-            };
+            return self.ctrl_edit(key.code);
         }
         match key.code {
             crate::input::KEY_ESC => self.cancel_edit(),
@@ -434,6 +427,18 @@ impl App {
             _ => self.feed_edit(key),
         }
         true
+    }
+
+    /// Ctrl 组合：只把 Ctrl-C 让给退出层，其余按键留在输入行内。
+    fn ctrl_edit(&mut self, code: u16) -> bool {
+        match code {
+            crate::input::KEY_C => false,
+            crate::input::KEY_BACKSLASH => {
+                self.open_edit(Mode::Ascii);
+                true
+            }
+            _ => true,
+        }
     }
 
     /// Esc：无论哪一侧都取消本次输入并关闭输入行；语音草稿不留下 Intent。
@@ -797,6 +802,19 @@ impl App {
         self.grid.touch_all();
     }
 
+    /// 正文流：从正文区顶端逐行落格，超出高度即停。
+    fn paint_lines(&mut self, body: Rect, view: u16) {
+        let lines = self.scroll.view(body.w, view);
+        for (at, line) in lines.iter().enumerate() {
+            let at = at as u16;
+            if at >= body.h {
+                break;
+            }
+            self.grid
+                .put(body.x, body.y + at, clip_cols(line, body.w), Style::DEFAULT);
+        }
+    }
+
     /// 全屏重排：顶栏、会话流与状态栏；尺寸不足时只留一行提示。
     fn compose(&mut self) {
         let cols = self.grid.cols();
@@ -815,24 +833,8 @@ impl App {
             self.theme.bar,
         );
         // 输入行压在正文最后一行：先为它留出一行，最新一条话语才不会被盖住。
-        let view = if self.edit.is_open() {
-            area.body.h.saturating_sub(1)
-        } else {
-            area.body.h
-        };
-        let lines = self.scroll.view(area.body.w, view);
-        for (at, line) in lines.iter().enumerate() {
-            let at = at as u16;
-            if at >= area.body.h {
-                break;
-            }
-            self.grid.put(
-                area.body.x,
-                area.body.y + at,
-                clip_cols(line, area.body.w),
-                Style::DEFAULT,
-            );
-        }
+        let banner = self.edit.is_open() as u16;
+        self.paint_lines(area.body, area.body.h.saturating_sub(banner));
         if self.palette.is_open() {
             self.paint_menu(area.body);
         }

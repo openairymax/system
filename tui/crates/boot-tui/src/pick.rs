@@ -119,12 +119,21 @@ fn apply_arg<I: Iterator<Item = String>>(
     args: &mut I,
 ) -> Result<(), String> {
     match arg {
-        "--timeout" => opts.timeout = take_secs(args, "--timeout")?,
-        "--repeat-timeout" => opts.repeat = take_secs(args, "--repeat-timeout")?,
-        "--default" => set_default(args, opts)?,
-        "--dir" => set_dir(args, opts)?,
-        other => return Err(format!("未知参数: {other}")),
+        "--timeout" => set_secs(args, &mut opts.timeout, "--timeout"),
+        "--repeat-timeout" => set_secs(args, &mut opts.repeat, "--repeat-timeout"),
+        "--default" => set_default(args, opts),
+        "--dir" => set_dir(args, opts),
+        other => Err(format!("未知参数: {other}")),
     }
+}
+
+/// 取秒数并写入槽位；缺值、非整数或越界都原样上报。
+fn set_secs<I: Iterator<Item = String>>(
+    args: &mut I,
+    slot: &mut u64,
+    flag: &str,
+) -> Result<(), String> {
+    *slot = take_secs(args, flag)?;
     Ok(())
 }
 

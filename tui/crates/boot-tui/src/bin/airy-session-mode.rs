@@ -102,7 +102,12 @@ fn user(word: &str) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let unit = unit_of(want);
-    match run(SYSTEMCTL, &["--no-block", "start", &unit]) {
+    submit(&unit, want)
+}
+
+/// 提交切换作业；提交失败按状态或错误分别记账。
+fn submit(unit: &str, want: Choice) -> ExitCode {
+    match run(SYSTEMCTL, &["--no-block", "start", unit]) {
         Ok(out) if out.status.success() => {
             println!("mode={} state=switching", want.word());
             ExitCode::SUCCESS

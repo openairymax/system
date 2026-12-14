@@ -111,6 +111,12 @@ impl Daemon {
     }
 }
 
+/// 读模型字节并装载模板库；读盘失败映射为 I/O 错。
+fn open_bank(model: &Model) -> Result<Bank, AsrError> {
+    let raw = fs::read(model.path()).map_err(|_| AsrError::Io)?;
+    Bank::load(&raw)
+}
+
 /// 三条判定合成门禁；失败时保留具体原因，就绪时不带原因。
 ///
 /// 原因只在这里产生一次，会话与 `gate()` 都从它派生。状态栏只需要
@@ -127,12 +133,9 @@ fn prepare(
         Ok(model) => model,
         Err(error) => return (Some(error), None, None),
     };
-    let bank = match fs::read(model.path()) {
-        Ok(raw) => match Bank::load(&raw) {
-            Ok(bank) => bank,
-            Err(error) => return (Some(error), None, None),
-        },
-        Err(_) => return (Some(AsrError::Io), None, None),
+    let bank = match open_bank(&model) {
+        Ok(bank) => bank,
+        Err(error) => return (Some(error), None, None),
     };
     let lease = match Lease::claim(device) {
         Ok(lease) => lease,

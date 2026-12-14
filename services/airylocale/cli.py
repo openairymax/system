@@ -190,11 +190,18 @@ def _have(root: str) -> set[str]:
     return names
 
 
+def _wanted(args: argparse.Namespace, rows: list[matrix.Row]) -> list[str]:
+    """待处理的 locale 清单：显式点名优先，否则取矩阵内全部 P0。"""
+    if args.names:
+        return list(args.names)
+    return [row.posix for row in rows if row.prio == "P0"]
+
+
 def _targets(args: argparse.Namespace, rows: list[matrix.Row]) -> list[matrix.Row]:
     if args.all:
         return rows
     known = {row.posix: row for row in rows}
-    wanted = args.names or [row.posix for row in rows if row.prio == "P0"]
+    wanted = _wanted(args, rows)
     unknown = [name for name in wanted if name not in known]
     if unknown:
         raise Fault(f"矩阵内没有: {' '.join(unknown)}", EXIT_POLICY)
