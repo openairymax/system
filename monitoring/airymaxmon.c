@@ -52,18 +52,18 @@ static volatile sig_atomic_t g_stop_flag = 0;
 
 /* ─── 信号处理 ──────────────────────────────────────────────────────── */
 
-static void airymaxmon_signal_handler(int signum)
+static void amon_sig(int signum)
 {
 	(void)signum;
 	g_stop_flag = 1;
 }
 
-static int airymaxmon_install_signal_handlers(void)
+static int amon_sig_init(void)
 {
 	struct sigaction sa;
 
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = airymaxmon_signal_handler;
+	sa.sa_handler = amon_sig;
 	sigemptyset(&sa.sa_mask);
 	sa.sa_flags = 0;
 
@@ -113,11 +113,11 @@ static ssize_t airymaxmon_read(const char *path, char *buf, size_t bufsz)
 }
 
 /*
- * airymaxmon_parse_field - 从观测面文本中解析 "key: value" 字段
+ * amon_get_field - 从观测面文本中解析 "key: value" 字段
  *
  * 返回值：≥ 0 为字段值（long）；-1 为字段不存在。
  */
-static long airymaxmon_parse_field(const char *text, const char *key)
+static long amon_get_field(const char *text, const char *key)
 {
 	const char *p;
 	size_t keylen = strlen(key);
@@ -139,11 +139,11 @@ static long airymaxmon_parse_field(const char *text, const char *key)
 }
 
 /*
- * airymaxmon_count_agents - 数 /proc/airy/agents 下的条目
+ * amon_agents - 数 /proc/airy/agents 下的条目
  *
  * 目录不存在（无任何 Agent 计量数据）时返回 0。
  */
-static long airymaxmon_count_agents(void)
+static long amon_agents(void)
 {
 	struct dirent *de;
 	DIR *dir;
@@ -162,11 +162,11 @@ static long airymaxmon_count_agents(void)
 }
 
 /*
- * airymaxmon_classify - 按故障环状态评估健康度
+ * amon_health - 按故障环状态评估健康度
  *
  * lost 非零说明 A-UEF 环已丢事件，比待取事件更严重。
  */
-static const char *airymaxmon_classify(long pending, long lost)
+static const char *amon_health(long pending, long lost)
 {
 	if (pending < 0)
 		return "UNKNOWN";
@@ -179,7 +179,7 @@ static const char *airymaxmon_classify(long pending, long lost)
 
 /* ─── 主循环 ────────────────────────────────────────────────────────── */
 
-static int airymaxmon_main_loop(void)
+static int amon_loop(void)
 {
 	unsigned long iter = 0;
 	char buf[AIRYMAXMON_BUF];
@@ -211,23 +211,22 @@ static int airymaxmon_main_loop(void)
 				(long long)ts.tv_sec, ts.tv_nsec,
 				AIRYMAXMON_FAULT_PATH, strerror(errno));
 		} else {
-			pending = airymaxmon_parse_field(buf, "pending");
-			lost = airymaxmon_parse_field(buf, "lost");
+			pending = amon_get_field(buf, "pending");
+			lost = amon_get_field(buf, "lost");
 		}
 
 		if (airymaxmon_read(AIRYMAXMON_IPC_PATH, buf,
 				    sizeof(buf)) >= 0) {
-			ipc_err = airymaxmon_parse_field(buf, "error");
-			ipc_bp = airymaxmon_parse_field(buf, "backpressure");
-			fast_pct = airymaxmon_parse_field(buf,
-							  "fast_ratio_pct");
+			ipc_err = amon_get_field(buf, "error");
+			ipc_bp = amon_get_field(buf, "backpressure");
+			fast_pct = amon_get_field(buf, "fast_ratio_pct");
 		}
 
 		if (airymaxmon_read(AIRYMAXMON_SCHED_PATH, buf,
 				    sizeof(buf)) >= 0)
-			sched_total = airymaxmon_parse_field(buf, "total");
+			sched_total = amon_get_field(buf, "total");
 
-		health = airymaxmon_classify(pending, lost);
+		health = amon_health(pending, lost);
 
 		fprintf(stdout,
 			"[%lld.%09ld] iter=%lu health=%s agents=%ld "
@@ -235,7 +234,7 @@ static int airymaxmon_main_loop(void)
 			"ipc_backpressure=%ld ipc_fast_pct=%ld "
 			"sched_total=%ld\n",
 			(long long)ts.tv_sec, ts.tv_nsec, iter, health,
-			airymaxmon_count_agents(), pending, lost, ipc_err,
+			amon_agents(), pending, lost, ipc_err,
 			ipc_bp, fast_pct, sched_total);
 
 		if (pending > 0) {
@@ -262,7 +261,7 @@ static int airymaxmon_main_loop(void)
 
 /* ─── 使用说明 ──────────────────────────────────────────────────────── */
 
-static void airymaxmon_usage(FILE *out, const char *prog)
+static void amon_usage(FILE *out, const char *prog)
 {
 	fprintf(out,
 		"用法: %s [-h] [-v]\n\n"
@@ -281,20 +280,20 @@ int main(int argc, char **argv)
 	while ((opt = getopt(argc, argv, "hv")) != -1) {
 		switch (opt) {
 		case 'h':
-			airymaxmon_usage(stdout, prog);
+			amon_usage(stdout, prog);
 			return EXIT_SUCCESS;
 		case 'v':
 			fprintf(stdout, AIRYMAXMON_NAME " v"
 				AIRYMAXMON_VERSION "\n");
 			return EXIT_SUCCESS;
 		default:
-			airymaxmon_usage(stderr, prog);
+			amon_usage(stderr, prog);
 			return EXIT_FAILURE;
 		}
 	}
 
-	if (airymaxmon_install_signal_handlers() < 0)
+	if (amon_sig_init() < 0)
 		return EXIT_FAILURE;
 
-	return airymaxmon_main_loop() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+	return amon_loop() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
