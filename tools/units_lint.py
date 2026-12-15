@@ -1239,7 +1239,10 @@ UNITS = frozenset(SERVICES) | frozenset(TARGETS) | frozenset(TEMPLATES) | {
 # 建、服务后写、桌面会话读」三种时序收敛到同一个结果。
 TMPFILES: dict[str, tuple[str, ...]] = {
     "airymax-llm.conf": ("d /var/lib/airy-llm 0755 airy airy -",),
-    "airymax-session.conf": ("d /run/airymaxos/tui 0755 amuser amuser -",),
+    "airymax-session.conf": (
+        "d /run/airymaxos/tui 0755 amuser amuser -",
+        "d /var/lib/airy/agents 0755 airy airy -",
+    ),
 }
 
 _SECTIONS = frozenset({"Unit", "Service", "Slice", "Timer", "Path", "Install"})
