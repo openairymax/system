@@ -96,6 +96,38 @@ class StoreTest(unittest.TestCase):
                                log_path=self.base / "rec.log")
         self.assertFalse(target.exists())
 
+    def test_corrupt_sidecar_is_controlled_failure(self) -> None:
+        rec = self.store.create(Kind.FULL, self.sources(), stamp=BASE,
+                                codec="gzip")
+        sidecar = self.store.path_of(rec).with_name(rec.file + ".sha256")
+        sidecar.write_bytes(b"\xff\xfe\x00")
+
+        result = self.store.verify(rec.backup_id, deep=True)
+        self.assertFalse(result.ok)
+        self.assertIn("checksum_file", " ".join(result.errors))
+
+        target = self.base / "out"
+        with self.assertRaises(BadIntegrity):
+            self.store.restore(rec.backup_id, target, confirm=True,
+                               log_path=self.base / "rec.log")
+        self.assertFalse(target.exists())
+
+    def test_corrupt_archive_is_controlled_failure(self) -> None:
+        rec = self.store.create(Kind.FULL, self.sources(), stamp=BASE,
+                                codec="gzip")
+        archive_path = self.store.path_of(rec)
+        archive_path.write_bytes(b"\x00" * archive_path.stat().st_size)
+
+        result = self.store.verify(rec.backup_id, deep=True)
+        self.assertFalse(result.ok)
+        self.assertIn("structure", " ".join(result.errors))
+
+        target = self.base / "out"
+        with self.assertRaises(BadIntegrity):
+            self.store.restore(rec.backup_id, target, confirm=True,
+                               log_path=self.base / "rec.log")
+        self.assertFalse(target.exists())
+
     def test_restore_requires_confirm_for_full(self) -> None:
         rec = self.store.create(Kind.FULL, self.sources(), stamp=BASE,
                                 codec="gzip")

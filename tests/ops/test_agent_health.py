@@ -121,6 +121,8 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(doc["coverage_pct"], 10.0)
         self.assertEqual(doc["grade"], "UNKNOWN")
         self.assertTrue(doc["renormalized"])
+        cpu = next(row for row in doc["factors"] if row["name"] == "cpu")
+        self.assertNotIn("None", cpu["source"])
 
     def test_error_window_and_level(self) -> None:
         self._log("1", self.now - 90 * 1_000_000_000)

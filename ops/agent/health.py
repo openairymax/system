@@ -90,7 +90,7 @@ def _heartbeat(agent: Agent) -> dict[str, Any]:
 
 
 def _cpu(agent: Agent, proc: dict[str, Any] | None) -> dict[str, Any]:
-    source = f"/proc/{agent.pid}/stat"
+    source = f"/proc/{agent.pid}/stat" if agent.pid else "proc.无进程"
     if proc is None or proc.get("cpu_pct") is None:
         return _unknown("cpu", WEIGHTS["cpu"], source)
     quota = agent.sched["runtime_ms"] * 100.0 / agent.sched["period_ms"]
@@ -100,7 +100,7 @@ def _cpu(agent: Agent, proc: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _memory(agent: Agent, proc: dict[str, Any] | None) -> dict[str, Any]:
-    source = f"/proc/{agent.pid}/status"
+    source = f"/proc/{agent.pid}/status" if agent.pid else "proc.无进程"
     if proc is None or proc.get("rss_mb") is None:
         return _unknown("memory", WEIGHTS["memory"], source)
     limit = agent.memory["l1_mb"] + agent.memory["l2_mb"]

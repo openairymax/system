@@ -345,7 +345,12 @@ class Store:
         if not path.is_file():
             result.add("checksum_file", False, f"缺少 {path.name}")
             return
-        token = path.read_text(encoding="utf-8").split()
+        try:
+            token = path.read_text(encoding="utf-8").split()
+        except (OSError, UnicodeError) as exc:
+            result.add("checksum_file", False,
+                       f"无法读取 {path.name}: {exc}")
+            return
         result.add("checksum_file", bool(token) and token[0] == rec.sha256,
                    str(path))
 
@@ -382,7 +387,7 @@ class Store:
                     target: Path) -> None:
         try:
             files, problems = archive.inspect(target, rec.compression)
-        except (OSError, BadStore) as exc:
+        except (OSError, BadStore, BadIntegrity) as exc:
             result.add("structure", False, str(exc))
             return
         result.add("structure", not problems, "; ".join(problems) or f"{files} files")

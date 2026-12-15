@@ -19,6 +19,9 @@
  *   airy-perf report [--input FILE] [--top N]
  *   airy-perf bench  [--duration N] [--out DIR]
  *
+ * 后端解析：优先 AIRY_PERF_TOOL，其次 PATH 中的 airymax-perf（内核包
+ * airymaxos-kernel-tools 随附的上游 perf），最后退回 perf。
+ *
  * 退出码：0 成功；2 参数不合法；3 perf 无法启动；4 报告缺失或为空。
  */
 
@@ -53,6 +56,42 @@ struct pf_opt {
 	const char *out;
 	const char *in;
 };
+
+static const char *g_tool = "perf";
+
+/* pf_tool —— 发行镜像不带内核 tools 之外的 perf，按候选名查 PATH。 */
+static const char *pf_tool(void)
+{
+	static const char *const names[] = { "airymax-perf", "perf" };
+	static char buf[PF_PATH];
+	const char *env = getenv("AIRY_PERF_TOOL");
+	const char *path = getenv("PATH");
+	size_t i;
+
+	if (env && *env)
+		return env;
+	if (!path || !*path)
+		return names[0];
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		const char *p = path;
+		while (*p) {
+			const char *end = strchr(p, ':');
+			size_t len = end ? (size_t)(end - p) : strlen(p);
+			size_t need = len + strlen(names[i]) + 2;
+			if (len && need < sizeof(buf)) {
+				memcpy(buf, p, len);
+				buf[len] = '/';
+				memcpy(buf + len + 1, names[i], strlen(names[i]) + 1);
+				if (access(buf, X_OK) == 0)
+					return buf;
+			}
+			if (!end)
+				break;
+			p = end + 1;
+		}
+	}
+	return "perf";
+}
 
 static void usage(FILE *to, int rc)
 {
@@ -198,8 +237,10 @@ static int pf_stat(const struct pf_opt *o)
 		path_stamp(out, sizeof(out), PF_LOG_DIR, "perf-stat", ".csv");
 	}
 	snprintf(secs, sizeof(secs), "%ld", o->secs);
-	argv[n++] = "perf";
+	argv[n++] = (char *)g_tool;
 	argv[n++] = "stat";
+	argv[n++] = "-o";
+	argv[n++] = out;
 	argv[n++] = "-x,";
 	argv[n++] = "-e";
 	argv[n++] = PF_EVENTS;
@@ -209,7 +250,7 @@ static int pf_stat(const struct pf_opt *o)
 	argv[n++] = secs;
 	argv[n] = NULL;
 
-	rc = run_child(argv, out);
+	rc = run_child(argv, NULL);
 	if (rc == 0)
 		printf("%s\n", out);
 	return rc;
@@ -234,7 +275,7 @@ static int pf_record(const struct pf_opt *o)
 	}
 	snprintf(secs, sizeof(secs), "%ld", o->secs);
 	snprintf(freq, sizeof(freq), "%ld", o->freq);
-	argv[n++] = "perf";
+	argv[n++] = (char *)g_tool;
 	argv[n++] = "record";
 	argv[n++] = "-o";
 	argv[n++] = out;
@@ -288,7 +329,7 @@ static int pf_report(const struct pf_opt *o)
 		fprintf(stderr, "airy-perf: 读不到 %s: %s\n", in, strerror(errno));
 		return 4;
 	}
-	argv[n++] = "perf";
+	argv[n++] = (char *)g_tool;
 	argv[n++] = "report";
 	argv[n++] = "--stdio";
 	argv[n++] = "--sort";
@@ -471,6 +512,7 @@ int main(int argc, char **argv)
 		else
 			usage(stderr, 2);
 	}
+	g_tool = pf_tool();
 	if (!strcmp(cmd, "stat"))
 		return pf_stat(&o);
 	if (!strcmp(cmd, "record"))

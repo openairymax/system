@@ -6,7 +6,8 @@
 # 也不需要随 monitoring 一起构建。由 ci/gates/perf-hooks.sh 出树构建：
 #   cmake -S system/obs/perf -B <临时目录> && cmake --build <临时目录>
 #
-# 产物：airy-perf，安装到 bin/。运行期依赖 /usr/bin/perf（linux-tools）。
+# 产物：airy-perf，安装到 bin/。运行期优先用 airymax-perf（内核包 tools
+# 子件随附的上游 perf），无则退回 perf（linux-tools）。
 # ===========================================================================
 
 cmake_minimum_required(VERSION 3.20)

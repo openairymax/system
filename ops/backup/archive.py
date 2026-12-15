@@ -162,13 +162,21 @@ def pack(sources: Iterable[tuple[str, Path]], out_path: Path,
     return entries
 
 
+def _corrupt(exc: BaseException) -> BadIntegrity:
+    return BadIntegrity(f"归档损坏: {exc}")
+
+
 def _tar_reader(path: Path, codec: str):
     if codec == "gzip":
         return tarfile.open(path, mode="r:gz"), (lambda: None)
 
     if _zstd is not None:
         raw = _zstd.open(path, "rb")
-        return tarfile.open(fileobj=raw, mode="r|"), raw.close
+        try:
+            return tarfile.open(fileobj=raw, mode="r|"), raw.close
+        except Exception:
+            raw.close()
+            raise
 
     if ZSTD_BIN is None:
         raise BadStore("zstd 不可用，无法读取归档")
@@ -176,7 +184,12 @@ def _tar_reader(path: Path, codec: str):
     proc = subprocess.Popen([ZSTD_BIN, "-dc", str(path)],
                             stdout=subprocess.PIPE)
     assert proc.stdout is not None
-    tar = tarfile.open(fileobj=proc.stdout, mode="r|")
+    try:
+        tar = tarfile.open(fileobj=proc.stdout, mode="r|")
+    except Exception:
+        proc.stdout.close()
+        proc.wait()
+        raise
 
     def close() -> None:
         try:
@@ -209,7 +222,12 @@ def unpack(path: Path, codec: str, target: Path,
     """
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
-    tar, closer = _tar_reader(Path(path), codec)
+    try:
+        tar, closer = _tar_reader(Path(path), codec)
+    except BadStore:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise _corrupt(exc) from exc
     files = 0
     try:
         for member in tar:
@@ -219,15 +237,25 @@ def unpack(path: Path, codec: str, target: Path,
             if member.isfile():
                 files += 1
             tar.extract(member, path=target, filter="data")
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise _corrupt(exc) from exc
     finally:
-        tar.close()
+        try:
+            tar.close()
+        except (tarfile.TarError, OSError, EOFError):
+            pass
         closer()
     return files
 
 
 def inspect(path: Path, codec: str) -> tuple[int, list[str]]:
     """只读遍历归档，返回 (普通文件数, 结构问题列表)。"""
-    tar, closer = _tar_reader(Path(path), codec)
+    try:
+        tar, closer = _tar_reader(Path(path), codec)
+    except BadStore:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        return 0, [str(_corrupt(exc))]
     files = 0
     problems: list[str] = []
     try:
@@ -239,7 +267,15 @@ def inspect(path: Path, codec: str) -> tuple[int, list[str]]:
                 continue
             if member.isfile():
                 files += 1
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        problems.append(str(_corrupt(exc)))
     finally:
-        tar.close()
-        closer()
+        try:
+            tar.close()
+        except (tarfile.TarError, OSError, EOFError) as exc:
+            problems.append(str(_corrupt(exc)))
+        try:
+            closer()
+        except (BadIntegrity, OSError, subprocess.SubprocessError) as exc:
+            problems.append(str(exc))
     return files, problems
