@@ -93,20 +93,7 @@ pub struct Screen {
 impl Screen {
     /// 在 `tty` 对应的 Linux VT 上接管帧缓冲；条件不满足返回 `None`。
     pub fn open(tty: &File) -> Option<Self> {
-        let (width, height) = fb_size()?;
-        let stride = read_u32("stride")?;
-        let bpp = read_u32("bits_per_pixel")?;
-        if !matches!(bpp, 16 | 32) {
-            return None;
-        }
-        if stride < width.checked_mul(bpp / 8)? {
-            return None;
-        }
-        let cols = u16::try_from(width / CELL_W).ok()?;
-        let rows = u16::try_from(height / CELL_H).ok()?;
-        if cols == 0 || rows == 0 {
-            return None;
-        }
+        let (width, height, stride, bpp, cols, rows) = geometry()?;
         let fb = File::options().write(true).open(FB_DEV).ok()?;
         if !vt_mode::set_mode(tty.as_raw_fd(), true) {
             return None;
@@ -357,6 +344,20 @@ fn glyph_of(ch: char) -> Option<&'static [u8]> {
         }
     }
     None
+}
+
+/// 校验 sysfs 可见几何并换算成网格尺寸。
+fn geometry() -> Option<(u32, u32, u32, u32, u16, u16)> {
+    let (width, height) = fb_size()?;
+    let stride = read_u32("stride")?;
+    let bpp = read_u32("bits_per_pixel")?;
+    let row = width.checked_mul(bpp / 8)?;
+    if !matches!(bpp, 16 | 32) || stride < row {
+        return None;
+    }
+    let cols = u16::try_from(width / CELL_W).ok()?;
+    let rows = u16::try_from(height / CELL_H).ok()?;
+    (cols > 0 && rows > 0).then_some((width, height, stride, bpp, cols, rows))
 }
 
 /// 读 sysfs 里的可见几何。
