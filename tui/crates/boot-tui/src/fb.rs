@@ -68,8 +68,8 @@ const SYSFS: &str = "/sys/class/graphics/fb0";
 
 /// 16 个基础色，xterm 索引 0–15。
 const BASIC: [u32; 16] = [
-    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
-    0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0, 0x808080,
+    0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
 ];
 
 /// 256 色立方体的 6 级分量。
@@ -215,9 +215,8 @@ impl Raster<'_> {
             }
             return;
         }
-        let packed = (((rgb >> 19) & 0x1F) << 11)
-            | (((rgb >> 10) & 0x3F) << 5)
-            | ((rgb >> 3) & 0x1F);
+        let packed =
+            (((rgb >> 19) & 0x1F) << 11) | (((rgb >> 10) & 0x3F) << 5) | ((rgb >> 3) & 0x1F);
         if let Some(px) = self.band.get_mut(off..off + 2) {
             px.copy_from_slice(&(packed as u16).to_le_bytes());
         }
@@ -425,7 +424,9 @@ mod tests {
             };
             raster.draw_cell(0, cell);
         }
-        assert!(band.chunks_exact(4).any(|px| px[0] == 0xFF && px[1] == 0xFF));
+        assert!(band
+            .chunks_exact(4)
+            .any(|px| px[0] == 0xFF && px[1] == 0xFF));
         assert!(band[..4].iter().all(|b| *b == 0));
     }
 }
