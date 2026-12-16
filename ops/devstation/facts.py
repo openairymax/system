@@ -24,7 +24,7 @@ from .model import BadState, Section, now_ns
 SYS_DIR = "sys/airy/daemons"
 LOG_DIR = "var/log/airy"
 CONF_DIR = "etc/agentrt"
-AGENT_DIRS = ("var/lib/agentrt/agents", "var/lib/airy/agents")
+AGENT_DIRS = ("var/lib/airy/agents",)
 ALERT_DIRS = ("var/lib/agentrt/alerts", "var/lib/airy/alerts")
 INCIDENT_DIRS = ("var/lib/agentrt/incidents", "var/lib/airy/incidents",
                  "var/lib/airy/incident")

@@ -274,7 +274,7 @@ SERVICES: dict[str, Service] = {
         cpu="100%",
         tasks="256",
         groups="airy-memory",
-        rw="/var/lib/agentrt/memory /var/lib/agentrt/agents",
+        rw="/var/lib/agentrt/memory /var/lib/airy/agents",
         io_prio="3",
     ),
     "agentrt-sec.service": Service(
@@ -337,7 +337,7 @@ SERVICES: dict[str, Service] = {
         groups="airy-vfs",
         caps=CAP_VFS,
         ambient=CAP_VFS,
-        rw="/var/lib/agentrt/vfs /var/lib/agentrt/agents",
+        rw="/var/lib/agentrt/vfs /var/lib/airy/agents",
         io_prio="2",
     ),
     "agentrt-config.service": Service(

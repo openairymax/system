@@ -6,7 +6,8 @@
 # 一个 Agent 一个目录，元数据落在 <root>/<id>/meta.json，列表靠目录扫描。
 # 写盘走同目录临时文件 + fsync + rename，并持文件锁串行化编号分配与写入，
 # 掉电或两个运维终端同时操作都不会看到半份记录。归档目录与数据目录同级，
-# 形如 /var/lib/agentrt/agents.archive/<id>-<UTC 时间>/。
+# 形如 /var/lib/airy/agents.archive/<id>-<UTC 时间>/。工作根与出厂
+# Landlock 策略、tmpfiles 与备份面统一到 /var/lib/airy/agents。
 
 """Filesystem backed Agent metadata store."""
 
@@ -26,7 +27,7 @@ from airylib.ledger import atomic_write, compact
 from .model import (BadAgent, BadStore, NS, Agent, check_id, need_mem,
                     need_sched, now_ns)
 
-ROOT = "/var/lib/agentrt/agents"
+ROOT = "/var/lib/airy/agents"
 DIR_MODE = 0o750
 LOCK = ".lock"
 META = "meta.json"
