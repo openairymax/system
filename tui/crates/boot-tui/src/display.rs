@@ -18,11 +18,15 @@
 
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 
 use intent::Refusal;
 use rustix::termios::{isatty, tcgetwinsize};
+
+use crate::fb;
+use crate::screen::CellGrid;
 
 /// 控制终端路径。
 const TTY: &str = "/dev/tty";
@@ -39,8 +43,9 @@ const FALLBACK_COLS: u16 = 80;
 /// 内核还没报出真实尺寸时的行数。
 const FALLBACK_ROWS: u16 = 24;
 
-/// 写侧的终端；Drop 时恢复主屏。
+/// 写侧的终端；Drop 时恢复主屏或帧缓冲的文本态。
 pub struct Display {
+    fb: Option<fb::Screen>,
     tty: File,
 }
 
@@ -50,8 +55,11 @@ impl Display {
         Self::at(Path::new(TTY))
     }
 
-    /// 当前窗口的列数与行数；内核报 0 时取开发终端常见的 80×24。
+    /// 当前窗口的列数与行数；帧缓冲接管时取帧缓冲网格的尺寸。
     pub fn size(&self) -> Result<(u16, u16), Refusal> {
+        if let Some(fb) = &self.fb {
+            return Ok(fb.size());
+        }
         let winsize = tcgetwinsize(&self.tty).map_err(|_| lost())?;
         Ok((
             or_default(winsize.ws_col, FALLBACK_COLS),
@@ -59,10 +67,29 @@ impl Display {
         ))
     }
 
-    /// 整帧写出并立即刷新，保证帧预算测到的是真实上屏时刻。
+    /// 整帧写出并立即刷新；帧缓冲接管时由 [`Display::paint`] 上屏。
     pub fn present(&mut self, frame: &[u8]) -> Result<(), Refusal> {
+        if self.fb.is_some() {
+            return Ok(());
+        }
         self.tty.write_all(frame).map_err(|_| lost())?;
         self.tty.flush().map_err(|_| lost())
+    }
+
+    /// 是否已接管帧缓冲；决定帧循环走网格直写还是 ANSI 字节。
+    pub fn is_fb(&self) -> bool {
+        self.fb.is_some()
+    }
+
+    /// 帧缓冲模式下把脏行画上屏，返回是否走了帧缓冲路径。
+    pub fn paint(&mut self, grid: &mut CellGrid) -> bool {
+        match self.fb.as_mut() {
+            Some(screen) => {
+                screen.paint(grid);
+                true
+            }
+            None => false,
+        }
     }
 
     /// 在指定终端上开显示面；集成判据用伪终端从端走同一条写出路径。
@@ -71,16 +98,69 @@ impl Display {
         if !isatty(&tty) {
             return Err(lost());
         }
-        tty.write_all(ENTER).map_err(|_| lost())?;
-        Ok(Self { tty })
+        let fb = if is_vt(&tty) {
+            fb::Screen::open(&tty)
+        } else {
+            None
+        };
+        if fb.is_none() {
+            tty.write_all(ENTER).map_err(|_| lost())?;
+        }
+        Ok(Self { fb, tty })
     }
 }
 
 impl Drop for Display {
     fn drop(&mut self) {
+        if self.fb.take().is_some() {
+            return;
+        }
         let _ = self.tty.write_all(LEAVE);
         let _ = self.tty.flush();
     }
+}
+
+/// 终端描述符是否指向 Linux 虚拟终端 `/dev/ttyN`。
+///
+/// 生产路径打开的是 `/dev/tty`：它的描述符符号链接保持为 `/dev/tty`，
+/// 不随控制终端解析成 `/dev/tty1`，所以还需读 `/proc/self/stat` 的
+/// `tty_nr` 字段（第 7 列）确认控制终端本身是虚拟终端而不是串口或伪终端。
+fn is_vt(tty: &File) -> bool {
+    let link = format!("/proc/self/fd/{}", tty.as_raw_fd());
+    let Ok(target) = std::fs::read_link(link) else {
+        return false;
+    };
+    let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if let Some(num) = name.strip_prefix("tty") {
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    name == "tty" && ctrl_is_vt()
+}
+
+/// 控制终端本身是不是 `/dev/tty1..63`。
+fn ctrl_is_vt() -> bool {
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return false;
+    };
+    let Some(rest) = stat.rsplit_once(')').map(|(_, tail)| tail) else {
+        return false;
+    };
+    let Some(nr) = rest.split_whitespace().nth(4).and_then(|s| s.parse().ok()) else {
+        return false;
+    };
+    vt_nr(nr)
+}
+
+/// 把 `/proc/self/stat` 的 `tty_nr` 解成主次设备号后判断是否 VT。
+fn vt_nr(nr: i32) -> bool {
+    let nr = nr as u32;
+    let major = (nr >> 8) & 0xfff;
+    let minor = (nr & 0xff) | ((nr >> 12) & 0xfff00);
+    major == 4 && (1..=63).contains(&minor)
 }
 
 fn lost() -> Refusal {
@@ -134,6 +214,15 @@ mod tests {
             .err()
             .expect("非 tty 必须拒绝");
         assert_eq!(err.status(), "unavailable");
+    }
+
+    #[test]
+    fn virtual_console_numbers_are_recognized() {
+        assert!(vt_nr((4 << 8) | 1));
+        assert!(vt_nr((4 << 8) | 63));
+        assert!(!vt_nr((4 << 8) | 64));
+        assert!(!vt_nr(136 << 8));
+        assert!(!vt_nr(0));
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod degrade;
 pub mod dialog;
 pub mod display;
 pub mod exec_link;
+pub mod fb;
 pub mod frame;
 pub mod input;
 pub mod keymap;

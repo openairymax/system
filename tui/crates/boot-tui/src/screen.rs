@@ -192,6 +192,7 @@ pub struct CellGrid {
     rows: u16,
     cells: Vec<Cell>,
     dirty: Vec<bool>,
+    force: bool,
 }
 
 impl CellGrid {
@@ -205,6 +206,7 @@ impl CellGrid {
             rows,
             cells: vec![blank; usize::from(cols) * usize::from(rows)],
             dirty: vec![true; usize::from(rows)],
+            force: false,
         }
     }
 
@@ -301,6 +303,17 @@ impl CellGrid {
     /// 全部标脏，用于整屏重画（首帧、尺寸变化、F5）。
     pub fn touch_all(&mut self) {
         self.dirty.fill(true);
+    }
+
+    /// 强制重画：全部标脏并跳过逐行比对，供 F5 整屏重画使用。
+    pub fn force_all(&mut self) {
+        self.force = true;
+        self.dirty.fill(true);
+    }
+
+    /// 取走强制重画标记；后端每帧调用一次。
+    pub fn take_force(&mut self) -> bool {
+        std::mem::replace(&mut self.force, false)
     }
 
     /// 只标脏一行，用于局部状态变化。
@@ -444,6 +457,16 @@ mod tests {
         grid.clean(0);
         grid.put(0, 0, "a", Style::DEFAULT);
         assert!(!grid.dirty(0));
+    }
+
+    #[test]
+    fn a_forced_redraw_marks_all_dirty_and_is_consumed_once() {
+        let mut grid = fresh();
+        grid.force_all();
+        assert!(grid.dirty(0));
+        assert!(grid.dirty(grid.rows() - 1));
+        assert!(grid.take_force());
+        assert!(!grid.take_force());
     }
 
     #[test]

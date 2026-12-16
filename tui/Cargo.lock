@@ -63,6 +63,7 @@ dependencies = [
  "signal-hook",
  "unicode-segmentation",
  "unicode-width",
+ "vt-mode",
 ]
 
 [[package]]
@@ -241,6 +242,10 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "vt-mode"
+version = "0.1.0"
 
 [[package]]
 name = "windows-link"

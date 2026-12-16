@@ -17,6 +17,17 @@
 # ExecStartPost 用 root 身份写 mode：单元本身以 amuser 运行，而 /run 下的
 # 会话目录归 root 所有，amuser 只读。
 #
+# SupplementaryGroups=video 是帧缓冲直写的前提：/dev/fb0 属 root:video、
+# 权限 0660，amuser 默认不在 video 组，缺这一行时 boot-tui 读不到 /dev/fb0，
+# 只能退回 VT 字形表，汉字会显示成方块。Linux VT 字形表上限 512 且无法双宽，
+# 中文只能走帧缓冲位图图集。
+#
+# TTYReset=no 是帧缓冲直写的前提：systemd 在 ExecStart 之后会按 TTYReset=yes
+# 再复位一次终端，把 boot-tui 刚设好的 KD_GRAPHICS 打回 KD_TEXT，fbcon 随即
+# 重绘文本控制台并清掉帧缓冲，标题栏与顶部几行因此永久缺失。终端清理由
+# boot-tui 自己负责（Keys 退出恢复 termios，Screen 退出恢复 KD_TEXT），
+# 退出后 getty@tty1 自带 TTYReset=yes 会把 tty1 复位干净。
+#
 # RuntimeDirectory=airy 与三个守护共有：本单元要在其中 bind 输入入口
 # /run/airy/input.sock，目录必须对属组可写，故 Mode=0770；Preserve=yes
 # 让会话退出时不要把另外三条套接字一并删掉，否则再切回 TUI 就无入口可用。
@@ -33,6 +44,7 @@ Conflicts=getty@tty1.service
 Type=notify
 User=amuser
 Group=amuser
+SupplementaryGroups=video
 RuntimeDirectory=airy
 RuntimeDirectoryMode=0770
 RuntimeDirectoryPreserve=yes
@@ -40,7 +52,7 @@ StandardInput=tty
 StandardOutput=tty
 StandardError=journal
 TTYPath=/dev/tty1
-TTYReset=yes
+TTYReset=no
 TTYVTDisallocate=yes
 ExecStart=/usr/bin/boot-tui
 ExecStartPost=-+/usr/lib/airymaxos/desktop/airy-session-state tui

@@ -66,3 +66,4 @@ serde_json.workspace = true
 signal-hook = { version = "0.3.18", default-features = false }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+vt-mode = { path = "../vt-mode" }

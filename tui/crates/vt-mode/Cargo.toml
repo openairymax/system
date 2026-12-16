@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+#
+# Linux VT 图形态切换的唯一 unsafe 出口。
+[package]
+name = "vt-mode"
+description = "Safe wrapper over the Linux VT KDSETMODE ioctl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "AGPL-3.0-or-later OR Apache-2.0"
+publish = false
+
+# 依 system/tui/UNSAFE.md：唯一豁免不走 workspace 的 forbid，改为在本
+# crate 单独放开 unsafe_code，所有调用点都必须带 SAFETY 注释。
+[lints.rust]
+unsafe_code = "allow"
+
+[dependencies]

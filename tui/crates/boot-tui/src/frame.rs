@@ -652,6 +652,12 @@ impl App {
         painter.paint(grid, out);
     }
 
+    /// 只重排版面并交出脏行网格，供帧缓冲后端逐格上屏。
+    pub fn plot(&mut self) -> &mut CellGrid {
+        self.compose();
+        &mut self.grid
+    }
+
     /// 这一帧要写出的字节；空表示屏幕无需变化。
     pub fn bytes(&self) -> &[u8] {
         &self.out
@@ -786,7 +792,7 @@ impl App {
 
     /// 整屏重画：版面清空交给下一帧，绘制器丢掉脏行记录。
     fn repaint(&mut self) {
-        self.grid.touch_all();
+        self.grid.force_all();
         self.painter.repaint();
     }
 

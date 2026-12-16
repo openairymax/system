@@ -11,6 +11,7 @@
 | 文件 | 理由 | 声明位置 |
 |---|---|---|
 | `crates/frame-alloc/src/main.rs` | 帧分配判据的计数分配器；四个方法原样转交 `System`，只加两个原子计数，不改变返回指针或布局语义 | 同目录 `Cargo.toml` 的 `[lints.rust] unsafe_code = "allow"` |
+| `crates/vt-mode/src/lib.rs` | Linux VT 图形态切换；唯一一处 `ioctl(KDSETMODE)` 调用，只传描述符与整数模式，不涉及指针或内存布局 | 同目录 `Cargo.toml` 的 `[lints.rust] unsafe_code = "allow"` |
 
-除本表之外没有第二个豁免。新增一处必须同时改这里、所在 crate 的 `[lints.rust]`
+除本表之外没有其他豁免。新增一处必须同时改这里、所在 crate 的 `[lints.rust]`
 与 `// SAFETY:` 注释；三处缺一即判负。

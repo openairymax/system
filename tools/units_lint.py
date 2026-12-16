@@ -971,6 +971,9 @@ BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
     # 输入入口 /run/airy/input.sock 由本单元在共用运行目录里绑定：目录必须
     # 对属组可写，且 Preserve 让会话退出时不删掉另外三条套接字。
     ("Service", "Group"): "amuser",
+    # /dev/fb0 属 root:video、权限 0660：缺 video 组就读不到帧缓冲，中文
+    # 只能退回 VT 字形表并显示为方块。
+    ("Service", "SupplementaryGroups"): "video",
     ("Service", "RuntimeDirectory"): "airy",
     ("Service", "RuntimeDirectoryMode"): "0770",
     ("Service", "RuntimeDirectoryPreserve"): "yes",
@@ -978,7 +981,9 @@ BOOT_TUI_PAIRS: dict[tuple[str, str], str] = {
     ("Service", "StandardOutput"): "tty",
     ("Service", "StandardError"): "journal",
     ("Service", "TTYPath"): "/dev/tty1",
-    ("Service", "TTYReset"): "yes",
+    # TTYReset=yes 会在 boot-tui 设置 KD_GRAPHICS 后把终端复位回 KD_TEXT，
+    # fbcon 重绘清空帧缓冲；终端恢复由 boot-tui 自己负责。
+    ("Service", "TTYReset"): "no",
     ("Service", "TTYVTDisallocate"): "yes",
     ("Service", "ExecStart"): "/usr/bin/boot-tui",
     (

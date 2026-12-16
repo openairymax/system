@@ -150,16 +150,21 @@ fn an_unavailable_tty_leaves_the_terminal_alone() {
 }
 
 /// 单元必须在会话退出后把 tty1 还给 agetty：这是「回落登录提示」的静态半边。
+///
+/// TTYReset 必须为 no：systemd 若在启动后复位终端，会把 boot-tui 刚设好的
+/// KD_GRAPHICS 打回 KD_TEXT，fbcon 随即重绘清空帧缓冲；终端恢复由 boot-tui
+/// 自己负责，退出后的 getty@tty1 自带 TTYReset=yes 会清理干净。
 #[test]
 fn the_unit_returns_tty1_to_agetty() {
     let unit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../units/boot-tui.service");
     let text = fs::read_to_string(&unit).expect("读 boot-tui 单元");
     for key in [
-        "TTYReset=yes",
+        "TTYReset=no",
         "TTYVTDisallocate=yes",
         "Conflicts=getty@tty1.service",
         "ExecStopPost=+-/usr/bin/systemctl --no-block start getty@tty1.service",
     ] {
-        assert!(text.contains(key), "单元缺少回落判据: {key}");
+        let found = text.lines().any(|line| line.trim() == key);
+        assert!(found, "单元缺少回落判据: {key}");
     }
 }

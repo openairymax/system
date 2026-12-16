@@ -227,10 +227,23 @@ pub fn start(display: &mut Display) -> Result<App, Refusal> {
     let (cols, rows) = display.size()?;
     let term = std::env::var("TERM").ok();
     let mut app = App::with(cols, rows, degrade::theme(term.as_deref()));
-    app.draw();
-    display.present(app.bytes())?;
+    show(&mut app, display)?;
     notify_ready();
     Ok(app)
+}
+
+/// 把一帧送上屏：帧缓冲接管时画网格，否则走 ANSI 字节。
+fn show(app: &mut App, display: &mut Display) -> Result<(), Refusal> {
+    if display.is_fb() {
+        let grid = app.plot();
+        display.paint(grid);
+        return Ok(());
+    }
+    app.draw();
+    if !app.bytes().is_empty() {
+        display.present(app.bytes())?;
+    }
+    Ok(())
 }
 
 /// 收意图入口的一批事件；被拒的意图逐条写明原因。
@@ -341,10 +354,7 @@ pub fn frame(
     pump_exec(app, &wires.exec);
     let (cols, rows) = display.size()?;
     app.resize(cols, rows);
-    app.draw();
-    if !app.bytes().is_empty() {
-        display.present(app.bytes())?;
-    }
+    show(app, display)?;
     app.mark(started.elapsed().as_millis() > SLOW_MS);
     Ok(())
 }
