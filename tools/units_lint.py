@@ -1603,21 +1603,31 @@ def _name_bad(
     return errs
 
 
-def _code_bad(
+def _code_ascii_bad(
     path: Path, rows: dict[str, tuple[int, int, str]]
 ) -> list[str]:
-    """console 代号纯 ASCII、无首尾空白、不重复。"""
-    errs = [
+    return [
         f"{path.name}: 阶段 {name} 的 console 代号不是纯 ASCII: {code!r}"
         for name, (_, _, code) in rows.items()
         if not code.isascii() or code != code.strip()
     ]
+
+
+def _code_dup_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
     codes = [code for _, _, code in rows.values()]
-    errs.extend(
+    return [
         f"{path.name}: console 代号重复: {code}"
-        for code in sorted({code for code in codes if codes.count(code) > 1})
-    )
-    return errs
+        for code in sorted({item for item in codes if codes.count(item) > 1})
+    ]
+
+
+def _code_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    """console 代号纯 ASCII、无首尾空白、不重复。"""
+    return _code_ascii_bad(path, rows) + _code_dup_bad(path, rows)
 
 
 def _ui_table_bad(path: Path = UI_SH) -> list[str]:
@@ -1669,6 +1679,16 @@ def _stage_arg_bad(
     return []
 
 
+def _stage_sec_errs(
+    name: str, pairs: tuple[tuple[str, int | None], ...]
+) -> list[str]:
+    return [
+        f"{name}: {key} must be integer seconds"
+        for key, value in pairs
+        if value is None
+    ]
+
+
 def _stage_bad(name: str, cfg: ConfigParser) -> list[str]:
     """阶段单元的心跳周期与预期上限必须与 TimeoutStartSec 同源。
 
@@ -1687,15 +1707,14 @@ def _stage_bad(name: str, cfg: ConfigParser) -> list[str]:
     timeout = _seconds(_get(cfg, "Service", "TimeoutStartSec"), 90)
     beat = _seconds(env.get("AIRY_STAGE_BEAT"), STAGE_BEAT)
     limit = _seconds(env.get("AIRY_STAGE_LIMIT"), STAGE_LIMIT)
-    errs = [
-        f"{name}: {key} must be integer seconds"
-        for key, value in (
+    errs = _stage_sec_errs(
+        name,
+        (
             ("TimeoutStartSec", timeout),
             ("AIRY_STAGE_BEAT", beat),
             ("AIRY_STAGE_LIMIT", limit),
-        )
-        if value is None
-    ]
+        ),
+    )
     if errs:
         return errs
     if limit != timeout:
