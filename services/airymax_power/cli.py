@@ -190,10 +190,7 @@ def _emit(found: Report, as_json: bool) -> None:
           f" rate={_speed(found.rate)}"
           f" cap={found.ceiling.cap}% turbo={_turbo(found.ceiling)}"
           f" landed={found.landed}/{found.present}")
-    for zone in found.heat.zones:
-        print(f"  zone {zone.name} {zone.celsius:.1f}C"
-              f" critical={_limit(zone)} mode={zone.mode or '-'}"
-              f" severity={zone.severity.value}")
+    _show_zones(found)
     print(f"  throttle package={found.heat.package} core={found.heat.core}")
     print(f"  ceiling rung={found.ceiling.rung} cap={found.ceiling.cap}%"
           f" turbo={_turbo(found.ceiling)}"
@@ -202,13 +199,24 @@ def _emit(found: Report, as_json: bool) -> None:
     if found.pause is not None:
         print(f"  pause {_pause(found.pause)}")
     print(f"  cool {_cool(found.cool)}")
-    for knob in found.knobs:
-        print(f"  {knob.name:<20} target={knob.target or '-':<16}"
-              f" current={knob.current or '-':<16} {_flag(knob)}")
+    _show_knobs(found)
     print(f"  advice {config.advice(found.state)}")
     print(f"  thermal {config.temp_advice(found.severity)}")
     if found.duty is not Duty.NONE:
         print(f"  battery {config.duty_advice(found.duty)}")
+
+
+def _show_zones(found: Report) -> None:
+    for zone in found.heat.zones:
+        print(f"  zone {zone.name} {zone.celsius:.1f}C"
+              f" critical={_limit(zone)} mode={zone.mode or '-'}"
+              f" severity={zone.severity.value}")
+
+
+def _show_knobs(found: Report) -> None:
+    for knob in found.knobs:
+        print(f"  {knob.name:<20} target={knob.target or '-':<16}"
+              f" current={knob.current or '-':<16} {_flag(knob)}")
 
 
 def _percent(charge: int | None) -> str:
