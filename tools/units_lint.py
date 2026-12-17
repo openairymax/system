@@ -1292,11 +1292,15 @@ def _deps(cfg: ConfigParser) -> dict[str, list[str]]:
     return {key: _tokens(_get(cfg, "Unit", key)) for key in _DEPS}
 
 
+def _exec(spec: Service) -> str:
+    if spec.exec_start:
+        return spec.exec_start
+    conf = spec.conf or spec.daemon
+    return f"/usr/sbin/{spec.daemon}_d --config=/etc/agentrt/{conf}.conf"
+
+
 def _pairs(spec: Service) -> dict[tuple[str, str], str | None]:
-    exec_start = spec.exec_start or (
-        f"/usr/sbin/{spec.daemon}_d"
-        f" --config=/etc/agentrt/{spec.conf or spec.daemon}.conf"
-    )
+    exec_start = _exec(spec)
     pairs: dict[tuple[str, str], str | None] = {
         ("Unit", "After"): f"{spec.after} {FIRSTBOOT}".strip(),
         ("Unit", "Requires"): f"{spec.requires} {FIRSTBOOT}".strip(),
@@ -1411,15 +1415,29 @@ def _ref_bad(
     ]
 
 
+def _edges(
+    name: str, cfg: ConfigParser, names: set[str]
+) -> tuple[set[str], set[str]]:
+    deps = _deps(cfg)
+    after = {unit for unit in deps["After"] if unit in names}
+    before = {unit for unit in deps["Before"] if unit in names}
+    return after, before
+
+
+def _link(
+    edges: dict[str, set[str]], name: str, before: set[str]
+) -> None:
+    for unit in before:
+        edges[unit].add(name)
+
+
 def _graph(parsed: dict[str, ConfigParser]) -> dict[str, set[str]]:
     names = set(parsed)
     edges: dict[str, set[str]] = {name: set() for name in names}
     for name, cfg in parsed.items():
-        deps = _deps(cfg)
-        edges[name] |= {unit for unit in deps["After"] if unit in names}
-        for unit in deps["Before"]:
-            if unit in names:
-                edges[unit].add(name)
+        after, before = _edges(name, cfg, names)
+        edges[name] |= after
+        _link(edges, name, before)
     return edges
 
 
@@ -1665,10 +1683,7 @@ def _stage_arg_bad(
         违约描述列表，空列表表示通过。
     """
     tokens = (_get(cfg, "Service", "ExecStart") or "").split()
-    index = next(
-        (pos for pos, tok in enumerate(tokens) if tok.endswith(STAGE_RUN)),
-        None,
-    )
+    index = _find(tokens)
     if index is None:
         return []
     if index + 1 >= len(tokens):
@@ -1677,6 +1692,13 @@ def _stage_arg_bad(
     if stage not in rows:
         return [f"{name}: 阶段名 {stage!r} 不在 ui.sh 契约表"]
     return []
+
+
+def _find(tokens: list[str]) -> int | None:
+    for pos, tok in enumerate(tokens):
+        if tok.endswith(STAGE_RUN):
+            return pos
+    return None
 
 
 def _stage_sec_errs(
@@ -1965,14 +1987,18 @@ def _payload_bad(path: Path) -> list[str]:
     body = _func(text, "start_stack")
     if body is None:
         return errs + [f"{path.name}: missing start_stack()"]
-    gate = body.find('"$PAYLOAD"')
-    start = body.find('"$SYSTEMCTL"')
-    if gate < 0 or start < 0 or gate > start:
+    if _gate_bad(body):
         errs.append(
             f"{path.name}: start_stack() must test PAYLOAD before"
             " starting agentrt.target"
         )
     return errs
+
+
+def _gate_bad(body: str) -> bool:
+    gate = body.find('"$PAYLOAD"')
+    start = body.find('"$SYSTEMCTL"')
+    return gate < 0 or start < 0 or gate > start
 
 
 def check_firstboot(path: Path = FIRSTBOOT_SCRIPT) -> list[str]:
@@ -2099,12 +2125,7 @@ def _tmpfiles_bad(path: Path, want: tuple[str, ...]) -> list[str]:
         违约描述列表，空列表表示通过。
     """
     errs = _file_bad(path)
-    text = path.read_text(encoding="utf-8")
-    lines = {
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
+    lines = _entries(path.read_text(encoding="utf-8"))
     errs.extend(
         f"{path.name}: missing entry: {entry}"
         for entry in want
@@ -2115,6 +2136,14 @@ def _tmpfiles_bad(path: Path, want: tuple[str, ...]) -> list[str]:
         for entry in sorted(lines - set(want))
     )
     return errs
+
+
+def _entries(text: str) -> set[str]:
+    return {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
 
 
 def _nested(path: Path) -> set[str]:
