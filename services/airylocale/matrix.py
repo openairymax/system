@@ -89,17 +89,26 @@ def problems(rows: list[Row]) -> list[str]:
     return bad
 
 
+def _conf_entries(env: dict[str, str]) -> list[tuple[str, str]]:
+    return [
+        (key, val)
+        for key, val in env.items()
+        if key == "LANG" or key.startswith("LC_")
+    ]
+
+
+def _unknown_entry(key: str, val: str, known: set[str]) -> list[str]:
+    if val and val not in known:
+        return [f"{key}={val} 不在矩阵内"]
+    return []
+
+
 def conf_problems(env: dict[str, str], rows: list[Row]) -> list[str]:
     """已配置项必须是矩阵成员，且名称为 UTF-8。"""
     known = {row.posix for row in rows}
-    bad: list[str] = []
-    if not env.get("LANG"):
-        bad.append("locale.conf 缺少 LANG")
-    for key, val in env.items():
-        if key != "LANG" and not key.startswith("LC_"):
-            continue
-        if val and val not in known:
-            bad.append(f"{key}={val} 不在矩阵内")
+    bad = [] if env.get("LANG") else ["locale.conf 缺少 LANG"]
+    for key, val in _conf_entries(env):
+        bad += _unknown_entry(key, val, known)
     return bad
 
 
