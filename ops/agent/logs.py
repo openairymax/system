@@ -78,6 +78,22 @@ def tail_lines(root: str | Path, ident: str, count: int) -> list[str]:
     return rows[-count:]
 
 
+def _pump(path: Path, seen: dict[Path, int], pending: dict[Path, str],
+          out) -> None:
+    offset = seen.get(path, 0)
+    if path.stat().st_size <= offset:
+        return
+    with path.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read()
+    seen[path] = offset + len(chunk)
+    text = pending.get(path, "") + chunk.decode("utf-8", "replace")
+    parts = text.split("\n")
+    pending[path] = parts.pop()
+    for line in parts:
+        out(line)
+
+
 def follow_logs(root: str | Path, ident: str, count: int,
                 out=print) -> None:
     for line in tail_lines(root, ident, count):
@@ -86,20 +102,7 @@ def follow_logs(root: str | Path, ident: str, count: int,
     pending: dict[Path, str] = {}
     while True:
         for path in log_files(root, ident):
-            offset = seen.get(path, 0)
-            size = path.stat().st_size
-            if size <= offset:
-                continue
-            start = 0 if size < offset else offset
-            with path.open("rb") as fh:
-                fh.seek(start)
-                chunk = fh.read()
-            seen[path] = start + len(chunk)
-            text = pending.get(path, "") + chunk.decode("utf-8", "replace")
-            parts = text.split("\n")
-            pending[path] = parts.pop()
-            for line in parts:
-                out(line)
+            _pump(path, seen, pending, out)
         time.sleep(0.5)
 
 
