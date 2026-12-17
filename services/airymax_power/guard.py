@@ -46,16 +46,22 @@ from .thermal import Severity
 __all__ = ["apply", "assess", "choose", "inspect"]
 
 
+def _cool(source: Source, heat: Severity, charge: int | None) -> bool:
+    if heat.rank >= Severity.HOT.rank:
+        return True
+    if source is Source.WEAK:
+        return True
+    if source is not Source.BATTERY:
+        return False
+    return charge is not None and charge <= LOW_CHARGE
+
+
 def choose(source: Source, heat: Severity, charge: int | None,
            policy: Policy, strain: Severity = Severity.UNKNOWN) -> Tuning:
-    if heat.rank >= Severity.HOT.rank:
-        return policy.cool
-    if source is Source.WEAK:
+    if _cool(source, heat, charge):
         return policy.cool
     if source is not Source.BATTERY:
         return policy.busy if strain.rank >= Severity.WARN.rank else policy.ac
-    if charge is not None and charge <= LOW_CHARGE:
-        return policy.cool
     return policy.battery
 
 
