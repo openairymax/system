@@ -101,15 +101,13 @@ def _write(target: Path, text: str) -> None:
         raise
 
 
-def _parse(text: str) -> model.Status | None:
-    try:
-        obj = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(obj, dict) or set(obj) != STATUS_FIELDS:
-        return None
-    if obj["schema"] != model.SCHEMA_VERSION:
-        return None
+def _header_ok(obj: dict) -> bool:
+    if set(obj) != STATUS_FIELDS:
+        return False
+    return obj["schema"] == model.SCHEMA_VERSION
+
+
+def _entry(obj: dict) -> model.Status | None:
     try:
         entry = model.Status(
             state=model.State(obj["state"]),
@@ -122,6 +120,16 @@ def _parse(text: str) -> model.Status | None:
     if not isinstance(entry.digest, str):
         return None
     return entry if _sound(entry) else None
+
+
+def _parse(text: str) -> model.Status | None:
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or not _header_ok(obj):
+        return None
+    return _entry(obj)
 
 
 def _reason(token) -> model.Reason | None:
