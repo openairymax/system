@@ -104,17 +104,30 @@ def state_path(root: Path = Path(STATE_DIR)) -> Path:
     return root / STATE_FILE
 
 
+def _dict_of(value: object, keys: set[str], label: str) -> dict:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise Corrupt(f"{label}: malformed")
+    return value
+
+
+def _str2(first: object, second: object) -> bool:
+    return isinstance(first, str) and isinstance(second, str)
+
+
+def _clean_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _finding(value: object) -> Finding | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != _OK_KEYS:
+    row = _dict_of(value, _OK_KEYS, "last_ok")
+    version = row["version"]
+    build = row["build"]
+    stamp = row["checked_at"]
+    if not _str2(version, stamp):
         raise Corrupt("last_ok: malformed")
-    version = value["version"]
-    build = value["build"]
-    stamp = value["checked_at"]
-    if not isinstance(version, str) or not isinstance(stamp, str):
-        raise Corrupt("last_ok: malformed")
-    if isinstance(build, bool) or not isinstance(build, int):
+    if not _clean_int(build):
         raise Corrupt("last_ok.build: malformed")
     return Finding(version, build, stamp)
 
@@ -122,11 +135,10 @@ def _finding(value: object) -> Finding | None:
 def _failure(value: object) -> Failure | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != _ERR_KEYS:
-        raise Corrupt("last_error: malformed")
-    reason = value["reason"]
-    stamp = value["failed_at"]
-    if not isinstance(reason, str) or not isinstance(stamp, str):
+    row = _dict_of(value, _ERR_KEYS, "last_error")
+    reason = row["reason"]
+    stamp = row["failed_at"]
+    if not _str2(reason, stamp):
         raise Corrupt("last_error: malformed")
     return Failure(reason, stamp)
 
