@@ -287,27 +287,23 @@ def _medium() -> None:
     print(f"release notes: {found.notes_url}")
 
 
-def _apply(_args: argparse.Namespace) -> int:
-    """求解事务计划并按同一计划执行；跨段迁移交回安装介质。"""
-    if os.geteuid() != 0:
-        print("airy-update: apply: root required", file=sys.stderr)
-        return EXIT_FAIL
+def _probe() -> tuple[list[tuple[str, str]], int | None]:
     try:
         code, text = _run(SOLVE, capture=True)
     except Dnf as exc:
         print(f"airy-update: apply: {exc}", file=sys.stderr)
-        return EXIT_FAIL
+        return [], EXIT_FAIL
     rows = _plan(text)
-    if not rows:
-        if "Nothing to do" in text:
-            print("up to date: nothing to apply")
-            return EXIT_OK
-        print(f"airy-update: apply: {_reason(text, code)}", file=sys.stderr)
-        return EXIT_FAIL
-    if _cross(rows, local.base_span()):
-        print("base moves across a service pack; dnf cannot carry it")
-        _medium()
-        return EXIT_REINSTALL
+    if rows:
+        return rows, None
+    if "Nothing to do" in text:
+        print("up to date: nothing to apply")
+        return [], EXIT_OK
+    print(f"airy-update: apply: {_reason(text, code)}", file=sys.stderr)
+    return [], EXIT_FAIL
+
+
+def _commit(rows: list[tuple[str, str]]) -> int:
     print(f"applying {len(rows)} package transaction")
     try:
         code, _ = _run(RUN, capture=False)
@@ -319,6 +315,21 @@ def _apply(_args: argparse.Namespace) -> int:
         return EXIT_FAIL
     print("transaction complete; reboot if the kernel was replaced")
     return EXIT_OK
+
+
+def _apply(_args: argparse.Namespace) -> int:
+    """求解事务计划并按同一计划执行；跨段迁移交回安装介质。"""
+    if os.geteuid() != 0:
+        print("airy-update: apply: root required", file=sys.stderr)
+        return EXIT_FAIL
+    rows, early = _probe()
+    if early is not None:
+        return early
+    if _cross(rows, local.base_span()):
+        print("base moves across a service pack; dnf cannot carry it")
+        _medium()
+        return EXIT_REINSTALL
+    return _commit(rows)
 
 
 def _args(argv: Sequence[str] | None) -> argparse.Namespace:
