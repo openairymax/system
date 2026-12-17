@@ -85,11 +85,19 @@ def apply(policy: Policy, wanted: Tuning,
     return inspect(policy, wanted, found)
 
 
+def _live(knobs: tuple[Knob, ...]) -> list[Knob]:
+    return [knob for knob in knobs if knob.present]
+
+
+def _landed(live: list[Knob]) -> int:
+    return sum(1 for knob in live if knob.landed)
+
+
 def verdict(knobs: tuple[Knob, ...]) -> State:
-    live = [knob for knob in knobs if knob.present]
+    live = _live(knobs)
     if not live:
         return State.UNSUPPORTED
-    landed = sum(1 for knob in live if knob.landed)
+    landed = _landed(live)
     if landed == len(live):
         return State.OK
     return State.PARTIAL if landed else State.FAILED
