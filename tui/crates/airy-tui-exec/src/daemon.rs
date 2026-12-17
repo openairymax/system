@@ -97,6 +97,16 @@ fn pump<R: BufRead, W: Write>(
         }
         return Ok(false);
     };
+    answer(writer, body, principal, runner)
+}
+
+/// 对一帧正文解码并应答；非法编码只回一次拒绝即断开。
+fn answer<W: Write>(
+    writer: &mut W,
+    body: &[u8],
+    principal: &str,
+    runner: proto::Runner,
+) -> io::Result<bool> {
     match std::str::from_utf8(body) {
         Ok(text) => {
             send(writer, proto::handle_with(text, principal, runner))?;
