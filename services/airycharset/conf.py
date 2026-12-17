@@ -83,12 +83,24 @@ def _src_problems(items: tuple[str, ...]) -> list[str]:
     out: list[str] = []
     if len(items) > MAX_SOURCE:
         out.append(f"外源编码超过 {MAX_SOURCE} 条")
-    if len({name.upper() for name in items}) != len(items):
-        out.append("外源编码重复")
+    out.extend(_dup_problems(items))
     out.extend(f"未知编码: {name}" for name in items if _source_bad(name))
-    if REQUIRED_SOURCE.lower() not in {name.lower() for name in items}:
-        out.append(f"缺少入站编码: {REQUIRED_SOURCE}")
+    out.extend(_missing_problem(items))
     return out
+
+
+def _dup_problems(items: tuple[str, ...]) -> list[str]:
+    names = [name.upper() for name in items]
+    if len(set(names)) != len(names):
+        return ["外源编码重复"]
+    return []
+
+
+def _missing_problem(items: tuple[str, ...]) -> list[str]:
+    names = {name.lower() for name in items}
+    if REQUIRED_SOURCE.lower() not in names:
+        return [f"缺少入站编码: {REQUIRED_SOURCE}"]
+    return []
 
 
 def settings(raw: dict[str, str]) -> Settings:
