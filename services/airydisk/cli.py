@@ -197,18 +197,26 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _keep(args: argparse.Namespace
+          ) -> tuple[bool, fstab.Persist | None]:
+    if not args.fstab:
+        return True, None
+    persist = _persist(args.fstab)
+    return persist is not None, persist
+
+
 def _layout(args: argparse.Namespace) -> int:
     topo = _snap(args)
     if topo is None:
         return EXIT_USAGE
     found = layout.inspect(topo)
-    persist = None
-    if args.fstab:
-        persist = _persist(args.fstab)
-        if persist is None:
-            return EXIT_USAGE
+    ok, persist = _keep(args)
+    if not ok:
+        return EXIT_USAGE
     _layout_out(found, persist, args.json)
-    if not found.ok or (persist is not None and not persist.ok):
+    if not found.ok:
+        return EXIT_REFUSED
+    if persist is not None and not persist.ok:
         return EXIT_REFUSED
     return 0
 
@@ -226,6 +234,14 @@ def _layout_out(found: layout.Layout, persist: fstab.Persist | None,
           f"root={found.root or '-'} data={found.data or '-'}{tail}")
 
 
+def _mount_case(found: mount.Mount, dry: bool) -> None:
+    if dry and found.step is not None:
+        print(f"plan  {found.step.action.value}  {found.step.target}  "
+              f"{' '.join(found.step.argv)}")
+    elif found.advice:
+        print(found.advice)
+
+
 def _mount_out(found: mount.Mount, as_json: bool,
                dry: bool = False) -> None:
     payload = mount.dump(found)
@@ -235,11 +251,7 @@ def _mount_out(found: mount.Mount, as_json: bool,
         print(json.dumps(payload, ensure_ascii=False))
         return
     print(f"mount  {found.state.value}  {found.source or '-'}")
-    if dry and found.step is not None:
-        print(f"plan  {found.step.action.value}  {found.step.target}  "
-              f"{' '.join(found.step.argv)}")
-    elif found.advice:
-        print(found.advice)
+    _mount_case(found, dry)
 
 
 def _grow_out(found: grow.Grow, as_json: bool,

@@ -71,6 +71,26 @@ class Health:
         return self.state is State.OK
 
 
+def _lost(part) -> Health:
+    return Health(State.UNAVAILABLE, part.name,
+                  advice=remedy(State.UNAVAILABLE, part))
+
+
+def _state(part, vfs) -> Health:
+    total = vfs.f_blocks * vfs.f_frsize
+    free = vfs.f_bavail * vfs.f_frsize
+    if total <= 0:
+        return _lost(part)
+    used = _pct(vfs.f_blocks - vfs.f_bfree, vfs.f_bavail)
+    if vfs.f_flag & ST_RDONLY:
+        return Health(State.READ_ONLY, part.name, total, free, used,
+                      remedy(State.READ_ONLY))
+    if used >= LIMIT:
+        return Health(State.LOW_SPACE, part.name, total, free, used,
+                      remedy(State.LOW_SPACE, part, used))
+    return Health(State.OK, part.name, total, free, used)
+
+
 def inspect(topo: Topology, path: str = DATA_MOUNT) -> Health:
     """判定 /data 的挂载、只读与容量状况。
 
@@ -81,26 +101,12 @@ def inspect(topo: Topology, path: str = DATA_MOUNT) -> Health:
     if part is None:
         return Health(State.NO_DATA, advice=remedy(State.NO_DATA))
     if not ismount(path):
-        return Health(State.UNAVAILABLE, part.name,
-                      advice=remedy(State.UNAVAILABLE, part))
+        return _lost(part)
     try:
         vfs = statvfs(path)
     except OSError:
-        return Health(State.UNAVAILABLE, part.name,
-                      advice=remedy(State.UNAVAILABLE, part))
-    total = vfs.f_blocks * vfs.f_frsize
-    free = vfs.f_bavail * vfs.f_frsize
-    if total <= 0:
-        return Health(State.UNAVAILABLE, part.name,
-                      advice=remedy(State.UNAVAILABLE, part))
-    used = _pct(vfs.f_blocks - vfs.f_bfree, vfs.f_bavail)
-    if vfs.f_flag & ST_RDONLY:
-        return Health(State.READ_ONLY, part.name, total, free, used,
-                      remedy(State.READ_ONLY))
-    if used >= LIMIT:
-        return Health(State.LOW_SPACE, part.name, total, free, used,
-                      remedy(State.LOW_SPACE, part, used))
-    return Health(State.OK, part.name, total, free, used)
+        return _lost(part)
+    return _state(part, vfs)
 
 
 def remedy(state: State, part: Partition | None = None,
