@@ -40,7 +40,7 @@ use std::thread;
 use std::time::Duration;
 
 use airy_adapters::disk::{self, InstallState, Topo, Verdict};
-use airy_adapters::model::{self, Reason, State as ModelState};
+use airy_adapters::model::{self, State as ModelState};
 use airy_adapters::probe::{Report, State, Stats};
 use airy_adapters::rtcap::{Flag, Grade, Matrix};
 use intent::Refusal;
