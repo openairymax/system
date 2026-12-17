@@ -315,32 +315,42 @@ def encode_block(records: Iterable[Record]) -> bytes:
     return BLOCK_MAGIC + struct.pack(">HI", BLOCK_VERSION, len(rows)) + body
 
 
-def decode_block(blob: bytes) -> List[Record]:
+def _header(blob: bytes) -> int:
     need(isinstance(blob, (bytes, bytearray)) and len(blob) >= BLOCK_HEAD,
          "数据块头部不完整", BadStore)
     need(bytes(blob[:len(BLOCK_MAGIC)]) == BLOCK_MAGIC,
          "数据块魔数不匹配", BadStore)
     version, count = struct.unpack(">HI", blob[len(BLOCK_MAGIC):BLOCK_HEAD])
     need(version == BLOCK_VERSION, f"数据块版本不受支持: {version}", BadStore)
+    return count
+
+
+def _record(blob: bytes, pos: int) -> tuple[Record, int]:
+    need(pos + 2 <= len(blob), "数据块记录头截断", BadStore)
+    (width,) = struct.unpack(">H", blob[pos:pos + 2])
+    pos += 2
+    need(0 < width <= 1024 and pos + width + 21 <= len(blob),
+         "数据块记录标识越界", BadStore)
+    ident = bytes(blob[pos:pos + width]).decode("utf-8")
+    pos += width
+    flags, created, accessed, size = struct.unpack(
+        ">BQQI", blob[pos:pos + 21])
+    pos += 21
+    need(pos + size <= len(blob), "数据块记录负载截断", BadStore)
+    payload = bytes(blob[pos:pos + size])
+    row = Record(Item(ident, payload, bool(flags & 2),
+                      created, accessed), bool(flags & 1))
+    return row, pos + size
+
+
+def decode_block(blob: bytes) -> List[Record]:
+    count = _header(blob)
     rows: List[Record] = []
     pos = BLOCK_HEAD
     try:
         for _ in range(count):
-            need(pos + 2 <= len(blob), "数据块记录头截断", BadStore)
-            (width,) = struct.unpack(">H", blob[pos:pos + 2])
-            pos += 2
-            need(0 < width <= 1024 and pos + width + 21 <= len(blob),
-                 "数据块记录标识越界", BadStore)
-            ident = bytes(blob[pos:pos + width]).decode("utf-8")
-            pos += width
-            flags, created, accessed, size = struct.unpack(
-                ">BQQI", blob[pos:pos + 21])
-            pos += 21
-            need(pos + size <= len(blob), "数据块记录负载截断", BadStore)
-            payload = bytes(blob[pos:pos + size])
-            pos += size
-            rows.append(Record(Item(ident, payload, bool(flags & 2),
-                                    created, accessed), bool(flags & 1)))
+            row, pos = _record(blob, pos)
+            rows.append(row)
     except BadMemory:
         raise
     except (struct.error, UnicodeDecodeError) as exc:
