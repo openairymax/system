@@ -199,29 +199,40 @@ class Server:
             return
         self._drain(conn, data)
 
-    def _handle(self, conn: socket.socket, line: bytes) -> None:
-        now = time.monotonic_ns()
+    def _load(self, conn: socket.socket, line: bytes) -> dict[str, Any] | None:
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
             self._reply(conn, {"error": "malformed json"})
-            return
+            return None
         if not isinstance(msg, dict):
             self._reply(conn, {"error": "record must be an object"})
-            return
-        kind = msg.get("kind", "alert")
+            return None
+        return msg
+
+    def _result(self, kind: str, msg: dict[str, Any],
+                now: int) -> tuple[dict[str, Any] | None, list[Any] | None]:
         try:
             acts = self._dispatch(kind, msg, now)
         except (BadEvent, ValueError) as exc:
-            self._reply(conn, {"error": str(exc)})
-            return
+            return {"error": str(exc)}, None
         if kind == "status":
-            self._reply(conn, {"status": self.engine.status(now)})
-            return
+            return {"status": self.engine.status(now)}, None
         if acts is None:
+            return None, None
+        return {"action": acts[-1].kind if acts else "OK"}, acts
+
+    def _handle(self, conn: socket.socket, line: bytes) -> None:
+        msg = self._load(conn, line)
+        if msg is None:
             return
-        self._emit(acts, now)
-        self._reply(conn, {"action": acts[-1].kind if acts else "OK"})
+        now = time.monotonic_ns()
+        kind = msg.get("kind", "alert")
+        out, acts = self._result(kind, msg, now)
+        if acts is not None:
+            self._emit(acts, now)
+        if out is not None:
+            self._reply(conn, out)
 
     def _dispatch(self, kind: str, msg: dict[str, Any], now: int):
         if kind == "alert":
@@ -248,13 +259,18 @@ class Server:
         except OSError:
             self._close(conn)
 
+    def _archive(self, act: Any) -> bool:
+        if act.alert is not None and act.kind in ARCHIVE:
+            self.store.append(act.alert)
+            return True
+        return False
+
     def _emit(self, acts: list[Any], now: int) -> None:
         dirty = False
         for act in acts:
             print(json.dumps(act.to_json(), ensure_ascii=False, separators=(",", ":")),
                   flush=True)
-            if act.alert is not None and act.kind in ARCHIVE:
-                self.store.append(act.alert)
+            if self._archive(act):
                 dirty = True
             if act.kind in PUSH and act.alert is not None:
                 self._push(act)
