@@ -459,23 +459,40 @@ def parse_budget(text: str, fp: str) -> dict[str, Budget]:
     bad: set[str] = set()
     cur = ""
     for line in text.splitlines():
-        body = line.split("#", 1)[0].strip()
-        if not body:
-            continue
-        word, *rest = body.split()
-        if word.startswith("class="):
-            cur = word.split("=", 1)[1]
-            groups.setdefault(cur, [0, 0])
-            continue
-        if not cur or cur in bad:
-            continue
-        slot = _budget_slot(word, rest, fp)
-        if slot is None:
-            bad.add(cur)
-        elif slot >= 0:
-            groups[cur][slot] += 1
-    return {cls: Budget(cls, plat, base, cls not in bad)
-            for cls, (plat, base) in groups.items()}
+        cur = _fold(line, fp, cur, groups, bad)
+    out: dict[str, Budget] = {}
+    for cls, (plat, base) in groups.items():
+        out[cls] = Budget(cls, plat, base, cls not in bad)
+    return out
+
+
+def _fold(line: str, fp: str, cur: str, groups: dict[str, list[int]],
+          bad: set[str]) -> str:
+    """归并一行条目，返回当前机器类别；认不出的条目使该组整组作废。"""
+    body = line.split("#", 1)[0].strip()
+    if not body:
+        return cur
+    head, *rest = body.split()
+    if head.startswith("class="):
+        return _new_class(head, groups)
+    if cur and cur not in bad:
+        _count(head, rest, fp, cur, groups, bad)
+    return cur
+
+
+def _new_class(head: str, groups: dict[str, list[int]]) -> str:
+    name = head.split("=", 1)[1]
+    groups.setdefault(name, [0, 0])
+    return name
+
+
+def _count(head: str, rest: list[str], fp: str, cur: str,
+           groups: dict[str, list[int]], bad: set[str]) -> None:
+    slot = _budget_slot(head, rest, fp)
+    if slot is None:
+        bad.add(cur)
+    elif slot >= 0:
+        groups[cur][slot] += 1
 
 
 def budget_for(budgets: dict[str, Budget], cls: str) -> Budget:
