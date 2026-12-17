@@ -198,8 +198,16 @@ def _banner(done: subprocess.CompletedProcess) -> str:
     引擎自己把横幅写在其中一条。取「第一个非空行」会把这台机器上的装配
     警告当成结论，看的人以为冒烟失败过；带版本字样的那行才是答案。
     """
-    lines = [line.strip() for line in
-             f"{done.stdout or ''}{done.stderr or ''}".splitlines()
-             if line.strip()]
-    picked = next((line for line in lines if BANNER in line), "")
-    return (picked or (lines[0] if lines else "exit 0"))[:DETAIL_MAX]
+    raw = f"{done.stdout or ''}{done.stderr or ''}"
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    return _pick_line(lines)[:DETAIL_MAX]
+
+
+def _pick_line(lines: list[str]) -> str:
+    """优先取带版本横幅的行；没有则退回首行，空输出记作正常退出。"""
+    for line in lines:
+        if BANNER in line:
+            return line
+    if lines:
+        return lines[0]
+    return "exit 0"
