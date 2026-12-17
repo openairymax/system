@@ -192,6 +192,13 @@ def _send(found: state.Finding) -> bool:
     return True
 
 
+def _want(found: state.Finding, current: state.State, here: Identity) -> bool:
+    remote = Identity(found.version, found.build, here.kernel)
+    if compare(here, remote) is not Verdict.NEWER:
+        return False
+    return current.notified != _key(found)
+
+
 def _notify(args: argparse.Namespace) -> int:
     """有新版本且未提醒过则提醒一次；任何异常都不改变退出码。"""
     path = state.state_path(Path(args.state_dir))
@@ -208,12 +215,10 @@ def _notify(args: argparse.Namespace) -> int:
     except local.Probe as exc:
         print(f"airy-update: {exc}", file=sys.stderr)
         return EXIT_OK
-    remote = Identity(found.version, found.build, here.kernel)
-    key = _key(found)
-    if compare(here, remote) is not Verdict.NEWER or current.notified == key:
+    if not _want(found, current, here):
         return EXIT_OK
     if _send(found):
-        _store(path, state.record_sent(current, key))
+        _store(path, state.record_sent(current, _key(found)))
     return EXIT_OK
 
 
@@ -267,10 +272,17 @@ def _cross(rows: list[tuple[str, str]], here: int | None) -> bool:
     return False
 
 
-def _reason(text: str, code: int) -> str:
+def _pick(text: str) -> str:
     for line in text.splitlines():
         if "Error:" in line or "Failed" in line:
             return " ".join(line.split())
+    return ""
+
+
+def _reason(text: str, code: int) -> str:
+    line = _pick(text)
+    if line:
+        return line
     lines = [line for line in text.splitlines() if line.strip()]
     return " ".join(lines[-1].split()) if lines else f"dnf exit {code}"
 

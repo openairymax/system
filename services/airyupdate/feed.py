@@ -121,13 +121,18 @@ def _url(obj: dict[str, object], field: str, key: str,
     return value
 
 
-def _asset(obj: dict[str, object], hosts: frozenset[str]) -> Asset:
-    _keys(obj, "iso", ISO_FIELDS, ISO_OPTIONAL)
+def _name(obj: dict[str, object]) -> str:
     name = _text(obj, "iso", "name")
     if name in {".", ".."} or "/" in name or "\\" in name:
         _bad("iso.name", "not a plain file name")
     if len(name) > _NAME_MAX:
         _bad("iso.name", "too long")
+    return name
+
+
+def _asset(obj: dict[str, object], hosts: frozenset[str]) -> Asset:
+    _keys(obj, "iso", ISO_FIELDS, ISO_OPTIONAL)
+    name = _name(obj)
     size = _int(obj, "iso", "size")
     if size < 0:
         _bad("iso.size", "negative")
