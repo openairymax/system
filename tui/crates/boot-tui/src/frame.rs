@@ -892,28 +892,14 @@ impl App {
         if *rec {
             foot.push_str("asr=rec · ");
         }
-        if let Some(word) = exec {
-            let _ = write!(foot, "exec={word} · ");
-        }
-        if let Some(status) = asr {
-            let _ = write!(foot, "asr={status} · ");
-        }
-        if let Some(word) = ime {
-            let _ = write!(foot, "ime={word} · ");
-        }
-        if let Some(word) = inject {
-            let _ = write!(foot, "inject={word} · ");
-        }
+        push_opt(foot, "exec", exec.as_deref());
+        push_opt(foot, "asr", asr.as_deref());
+        push_opt(foot, "ime", ime.as_deref());
+        push_opt(foot, "inject", inject.as_deref());
         if let Some(secs) = stale {
             let _ = write!(foot, "probe=stale:{secs} · ");
         }
-        if *slow {
-            foot.push_str(FOOT_SLOW);
-        } else if scroll.is_tail() {
-            foot.push_str(FOOT);
-        } else {
-            let _ = write!(foot, "{FOOT_BACK}{}", scroll.back());
-        }
+        footer_tail(foot, *slow, scroll);
     }
 
     /// 输入行压在会话流最后一行；整行着色，明确「按键归这里」。
@@ -1011,6 +997,24 @@ impl App {
         }
         self.grid
             .put(x, y + h - 1, &bottom_rule(inner), Style::DEFAULT);
+    }
+}
+
+/// 追加一个可选键值段，缺席时不写任何文本。
+fn push_opt(foot: &mut String, key: &str, val: Option<&str>) {
+    if let Some(word) = val {
+        let _ = write!(foot, "{key}={word} · ");
+    }
+}
+
+/// 状态栏尾段：慢帧提示优先，其次回看位置与底部提示。
+fn footer_tail(foot: &mut String, slow: bool, scroll: &Scroll) {
+    if slow {
+        foot.push_str(FOOT_SLOW);
+    } else if scroll.is_tail() {
+        foot.push_str(FOOT);
+    } else {
+        let _ = write!(foot, "{FOOT_BACK}{}", scroll.back());
     }
 }
 
