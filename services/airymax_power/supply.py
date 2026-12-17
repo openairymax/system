@@ -70,6 +70,13 @@ def detect(policy: Policy) -> Source:
     return Source.BATTERY if battery else Source.UNKNOWN
 
 
+def _batt(entry: Path, charging: bool,
+          draining: bool) -> tuple[bool, bool]:
+    status = sysfs.read_text(entry / "status")
+    return (charging or status in CHARGING,
+            draining or status == DISCHARGING)
+
+
 def _scan(policy: Policy) -> tuple[bool, bool, bool, bool]:
     """一次遍历收集四类事实，避免边扫边返回漏掉后出现的电池。"""
     mains = battery = charging = draining = False
@@ -79,9 +86,7 @@ def _scan(policy: Policy) -> tuple[bool, bool, bool, bool]:
             mains = mains or sysfs.read_text(entry / "online") == "1"
         elif kind == BATTERY:
             battery = True
-            status = sysfs.read_text(entry / "status")
-            charging = charging or status in CHARGING
-            draining = draining or status == DISCHARGING
+            charging, draining = _batt(entry, charging, draining)
     return mains, battery, charging, draining
 
 
