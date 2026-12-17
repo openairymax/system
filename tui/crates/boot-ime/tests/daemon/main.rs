@@ -19,7 +19,7 @@
 
 //! 守护进程的拒绝与恢复用例。
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
@@ -80,11 +80,19 @@ impl Client {
         Self { reader, writer }
     }
 
+    /// 尽力发一条原始行；对端在收帧过程中主动断开时写操作可能失败。
+    /// 整行连换行一次写入，不给「载荷写完、换行撞上对端关闭」留出竞态窗口。
+    fn try_send(&mut self, line: &str) -> io::Result<()> {
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+        self.writer.write_all(&bytes)?;
+        self.writer.flush()
+    }
+
     /// 发一条原始行；用于构造合法编码之外的畸形帧。
     fn send(&mut self, line: &str) {
-        self.writer.write_all(line.as_bytes()).expect("可写");
-        self.writer.write_all(b"\n").expect("可写");
-        self.writer.flush().expect("可刷新");
+        self.try_send(line).expect("可写");
     }
 
     /// 发一条契约内的帧。
@@ -146,7 +154,9 @@ fn overlong_frame_closes_only_that_connection() {
     client.send_frame(&Frame::new("s-1", 0, Msg::Open));
     assert_eq!(client.reply().outcome, Outcome::Idle);
 
-    client.send(&"x".repeat(MAX_FRAME + 2));
+    // 对端读满上限即断开，整行写入可能撞上已关闭的连接；写失败本身不是
+    // 夹具故障，判错与断开由 closed() 与新连接断言覆盖。
+    let _ = client.try_send(&"x".repeat(MAX_FRAME + 2));
     assert!(client.closed(), "超过 64 KiB 的帧必须判错并断开");
 
     let mut again = Client::open(&path);
