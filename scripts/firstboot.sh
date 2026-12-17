@@ -205,20 +205,32 @@ fail_step()
     ui_fail 首启判定 "${line}"
 }
 
-main()
+step_setup()
 {
     local rc=0
 
+    ensure_mid || { rc=$?; fail_step machine-id "${rc}"; return "${rc}"; }
+    apply_sysctl || { rc=$?; fail_step sysctl "${rc}" "${SYSCTL_ERR// /_}"; return "${rc}"; }
+}
+
+step_stack()
+{
+    local rc=0
+
+    load_lsm || { rc=$?; fail_step lsm "${rc}"; return "${rc}"; }
+    start_stack || { rc=$?; fail_step target "${rc}"; return "${rc}"; }
+    mark_done || { fail_step mark 5; return 5; }
+}
+
+main()
+{
     ui_begin 首启判定
     if [ -e "$MARKER" ]; then
         ui_note 首启判定 done=1
         return 0
     fi
-    ensure_mid || { rc=$?; fail_step machine-id "${rc}"; return "${rc}"; }
-    apply_sysctl || { rc=$?; fail_step sysctl "${rc}" "${SYSCTL_ERR// /_}"; return "${rc}"; }
-    load_lsm || { rc=$?; fail_step lsm "${rc}"; return "${rc}"; }
-    start_stack || { rc=$?; fail_step target "${rc}"; return "${rc}"; }
-    mark_done || { fail_step mark 5; return 5; }
+    step_setup || return $?
+    step_stack || return $?
     ui_ok 首启判定 "mid=${MID_SRC} sysctl=ok lsm=${LSM_SRC} target=${STACK_SRC}"
     return 0
 }
