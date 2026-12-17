@@ -328,10 +328,7 @@ def _check(args: argparse.Namespace) -> int:
     return 0 if verdict is None else EXIT_REFUSED
 
 
-def _apply(args: argparse.Namespace) -> int:
-    plan = _load(args.plan)
-    if plan is None:
-        return EXIT_USAGE
+def _admit(args: argparse.Namespace, plan) -> int | None:
     if args.confirm != plan.disk:
         return _err(f"确认名 {args.confirm} 与计划盘 {plan.disk} 不符",
                     EXIT_USAGE)
@@ -342,6 +339,10 @@ def _apply(args: argparse.Namespace) -> int:
     verdict = ops.refuse(disk, _hosts(topo))
     if verdict is not None:
         return _err(ops.REFUSAL_TEXT[verdict], EXIT_REFUSED)
+    return None
+
+
+def _run(plan, args: argparse.Namespace) -> int:
     if os.geteuid() != 0:
         return _err("改写磁盘需要 root 权限", EXIT_REFUSED)
     if args.dry_run:
@@ -350,6 +351,16 @@ def _apply(args: argparse.Namespace) -> int:
     outcome = runner.apply(plan)
     _report(outcome, args.json)
     return 0 if outcome.ok else EXIT_FAIL
+
+
+def _apply(args: argparse.Namespace) -> int:
+    plan = _load(args.plan)
+    if plan is None:
+        return EXIT_USAGE
+    refused = _admit(args, plan)
+    if refused is not None:
+        return refused
+    return _run(plan, args)
 
 
 def _mount_rc(found: mount.Mount) -> int:
