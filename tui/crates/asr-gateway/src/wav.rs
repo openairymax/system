@@ -69,22 +69,33 @@ fn scan_chunks(raw: &[u8]) -> Result<Chunks<'_>, AsrError> {
     let mut chunks = Chunks::default();
     let mut at = 12usize;
     while at + 8 <= raw.len() {
-        let id = &raw[at..at + 4];
-        let size = u32::from_le_bytes([raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7]]);
-        let size = usize::try_from(size).map_err(|_| AsrError::Field)?;
-        let body = at + 8;
-        let end = body.checked_add(size).ok_or(AsrError::Field)?;
-        if end > raw.len() {
-            return Err(AsrError::Field);
-        }
-        match id {
-            b"fmt " => chunks.format = Some(parse_format(&raw[body..end])?),
-            b"data" => chunks.data = Some(&raw[body..end]),
-            _ => {}
-        }
-        at = end + (size & 1);
+        let (id, body, next) = chunk(raw, at)?;
+        absorb(&mut chunks, id, body)?;
+        at = next;
     }
     Ok(chunks)
+}
+
+/// 读取 `at` 处的一块：返回标识、正文与下一块起点。
+fn chunk<'a>(raw: &'a [u8], at: usize) -> Result<(&'a [u8], &'a [u8], usize), AsrError> {
+    let size = u32::from_le_bytes([raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7]]);
+    let size = usize::try_from(size).map_err(|_| AsrError::Field)?;
+    let body = at + 8;
+    let end = body.checked_add(size).ok_or(AsrError::Field)?;
+    if end > raw.len() {
+        return Err(AsrError::Field);
+    }
+    Ok((&raw[at..at + 4], &raw[body..end], end + (size & 1)))
+}
+
+/// 只收 `fmt ` 与 `data`，其余块跳过。
+fn absorb<'a>(chunks: &mut Chunks<'a>, id: &[u8], body: &'a [u8]) -> Result<(), AsrError> {
+    match id {
+        b"fmt " => chunks.format = Some(parse_format(body)?),
+        b"data" => chunks.data = Some(body),
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `data` 块必须至少一个样本；空块不是错读，而是没有录到声音。
