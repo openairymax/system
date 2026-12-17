@@ -108,19 +108,33 @@ def _limits(args: argparse.Namespace, cfg: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _tty(args: argparse.Namespace) -> bool:
+    if args.once:
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _monitor(ctx: Ctx, snap) -> int | None:
+    if ctx.args.command != "monitor":
+        return None
+    if ctx.args.json:
+        return None
+    if not _tty(ctx.args):
+        print(render.frame(snap, Panel.MONITOR, 100, 30))
+        return 0
+    return tui.run(ctx.base, ctx.level, ctx.cfg, start=Panel.MONITOR)
+
+
 def cmd_panel(ctx: Ctx) -> int:
     """单面板视图；monitor 在真终端下进入交互界面。"""
     name = ctx.args.command
     cfg = _limits(ctx.args, ctx.cfg)
     snap = panel.build_one(ctx.base, name, ctx.level, cfg)
     sec = snap.section(name)
-    if name == "monitor" and not ctx.args.json and not ctx.args.once \
-            and sys.stdin.isatty() and sys.stdout.isatty():
-        return tui.run(ctx.base, ctx.level, ctx.cfg, start=Panel.MONITOR)
-    if name == "monitor" and not ctx.args.json:
-        print(render.frame(snap, Panel.MONITOR, 100, 30))
-    else:
-        _show(sec, name, ctx.args)
+    done = _monitor(ctx, snap)
+    if done is not None:
+        return done
+    _show(sec, name, ctx.args)
     return 0
 
 
