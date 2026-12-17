@@ -52,18 +52,14 @@ EXIT_PARTIAL = 3
 def main(argv: Sequence[str] | None = None) -> int:
     """解析命令行并分派；返回值即进程退出码。"""
     args = _args(argv)
-    if args.cmd == "matrix":
-        return _matrix(args)
-    if args.cmd == "coexist":
-        return _coexist(args)
-    if args.cmd == "memcap":
-        return _memcap(args)
-    if args.cmd == "admit":
-        return _admit(args)
-    if args.cmd == "defaults":
-        return _defaults(args)
-    if args.cmd == "seed":
-        return _seed(args)
+    handler = _DISPATCH.get(args.cmd)
+    if handler is not None:
+        return handler(args)
+    return _budget(args)
+
+
+def _budget(args: argparse.Namespace) -> int:
+    """带宽三子命令：config 打印参考文本，其余判定或落地预算。"""
     policy = _policy(args)
     if args.cmd == "config":
         sys.stdout.write(config.reference())
@@ -328,6 +324,16 @@ def _seed(args: argparse.Namespace) -> int:
         steps += defaults.seed(policy, tuple(args.group))
     _show_seed(steps, args.json)
     return _seedcode(steps)
+
+
+_DISPATCH = {
+    "matrix": _matrix,
+    "coexist": _coexist,
+    "memcap": _memcap,
+    "admit": _admit,
+    "defaults": _defaults,
+    "seed": _seed,
+}
 
 
 def _roots(args: argparse.Namespace) -> matrix.Roots:
