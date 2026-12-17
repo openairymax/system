@@ -179,6 +179,18 @@ supp_up() {
     return 1
 }
 
+rf_add() {
+    if [ "${1}" = 1 ]; then
+        RF_SOFT=$((RF_SOFT + 1))
+    fi
+    if [ "${2}" = 1 ]; then
+        RF_HARD=$((RF_HARD + 1))
+    fi
+    if [ "${1}" = 1 ] || [ "${2}" = 1 ]; then
+        RFKILL=$((RFKILL + 1))
+    fi
+}
+
 rf_scan() {
     local f s h
     for f in "${SYS}"/class/rfkill/*; do
@@ -187,15 +199,7 @@ rf_scan() {
         fi
         s=$(cat "${f}/soft" 2>/dev/null) || s=0
         h=$(cat "${f}/hard" 2>/dev/null) || h=0
-        if [ "${s}" = 1 ]; then
-            RF_SOFT=$((RF_SOFT + 1))
-        fi
-        if [ "${h}" = 1 ]; then
-            RF_HARD=$((RF_HARD + 1))
-        fi
-        if [ "${s}" = 1 ] || [ "${h}" = 1 ]; then
-            RFKILL=$((RFKILL + 1))
-        fi
+        rf_add "${s}" "${h}"
     done
 }
 
