@@ -129,22 +129,35 @@ impl Screen {
         let force = back.take_force();
         let mut painted = 0;
         for y in 0..self.rows {
-            if !back.dirty(y) {
-                continue;
+            match self.paint_row(back, y, force) {
+                Some(done) => painted += usize::from(done),
+                None => return painted,
             }
-            if !self.full && !force && back.row(y) == self.front.row(y) {
-                back.clean(y);
-                continue;
-            }
-            if self.draw_row(back, y).is_err() {
-                return painted;
-            }
-            self.front.sync_row(y, back.row(y));
-            back.clean(y);
-            painted += 1;
         }
         self.full = false;
         painted
+    }
+
+    /// 处理一行：未脏或与上一帧相同则跳过，写出失败返回 `None`。
+    fn paint_row(&mut self, back: &mut CellGrid, y: u16, force: bool) -> Option<bool> {
+        if !back.dirty(y) {
+            return Some(false);
+        }
+        if !self.stale_row(back, y, force) {
+            back.clean(y);
+            return Some(false);
+        }
+        if self.draw_row(back, y).is_err() {
+            return None;
+        }
+        self.front.sync_row(y, back.row(y));
+        back.clean(y);
+        Some(true)
+    }
+
+    /// 该行是否需要重画：整屏刷新、强制刷新或内容与上一帧不同。
+    fn stale_row(&self, back: &CellGrid, y: u16, force: bool) -> bool {
+        self.full || force || back.row(y) != self.front.row(y)
     }
 
     /// 把一行字符网格画进行带并写到对应的帧缓冲行。
