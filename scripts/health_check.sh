@@ -158,6 +158,12 @@ check_daemons() {
                 ;;
         esac
     done
+    report_daemons "$down" "$absent" "$off" "$down_units"
+}
+
+report_daemons() {
+    local down=$1 absent=$2 off=$3 down_units=${4:-}
+
     if ((down == 0 && absent == 0 && off == 0)); then
         mark_pass 3 "${#DAEMONS[@]} daemons"
     elif ((down == 0)); then
