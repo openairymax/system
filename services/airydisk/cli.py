@@ -244,18 +244,28 @@ def _mount_out(found: mount.Mount, as_json: bool,
 
 def _grow_out(found: grow.Grow, as_json: bool,
               dry: bool = False) -> None:
-    payload = grow.dump(found)
     if as_json:
-        if dry:
-            payload["dry_run"] = True
-        print(json.dumps(payload, ensure_ascii=False))
+        _grow_json(found, dry)
         return
-    print(f"grow  {found.state.value}  {found.disk or '-'}  "
-          f"{found.part or '-'}  {found.fs.value or '-'}")
+    _grow_line(found)
     if dry and found.plan is not None:
         _dry(found.plan, False)
     elif found.advice:
         print(found.advice)
+
+
+def _grow_json(found: grow.Grow, dry: bool) -> None:
+    payload = grow.dump(found)
+    if dry:
+        payload["dry_run"] = True
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def _grow_line(found: grow.Grow) -> None:
+    disk = found.disk or "-"
+    part = found.part or "-"
+    label = found.fs.value or "-"
+    print(f"grow  {found.state.value}  {disk}  {part}  {label}")
 
 
 def _persist_cmd(args: argparse.Namespace) -> int:
