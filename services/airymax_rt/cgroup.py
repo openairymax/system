@@ -109,18 +109,35 @@ def detect(root: str) -> Layout | None:
     """
     base = Path(root)
     if (base / CONTROLLER).is_file():
-        try:
-            text = (base / CONTROLLER).read_text(encoding="ascii")
-        except OSError:
-            return None
-        if CPU not in text.split():
-            return Layout(Kind.V2, str(base), "", False)
-        has_rt = (base / V2_FILE).is_file()
-        return Layout(Kind.V2, str(base), V2_FILE, has_rt)
+        return _v2(base)
+    entries = _entries(base)
+    if entries is None:
+        return None
+    return _v1(entries)
+
+
+def _v2(base: Path) -> Layout | None:
+    """统一树布局：读 controllers 判定 cpu 是否挂上，再看是否有预算文件。"""
     try:
-        entries = sorted(base.iterdir())
+        text = (base / CONTROLLER).read_text(encoding="ascii")
     except OSError:
         return None
+    if CPU not in text.split():
+        return Layout(Kind.V2, str(base), "", False)
+    has_rt = (base / V2_FILE).is_file()
+    return Layout(Kind.V2, str(base), V2_FILE, has_rt)
+
+
+def _entries(base: Path) -> list[Path] | None:
+    """挂载根下的直接子目录；不可读时返回 None。"""
+    try:
+        return sorted(base.iterdir())
+    except OSError:
+        return None
+
+
+def _v1(entries: list[Path]) -> Layout | None:
+    """旧版布局：先找可记账挂载，再找只有 cpu.shares 的挂载。"""
     for entry in entries:
         if (entry / V1_FILE).is_file():
             return Layout(Kind.V1, str(entry), V1_FILE, True)
