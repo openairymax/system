@@ -252,21 +252,24 @@ impl Api {
                 Some(client) => client.next_line(),
                 None => break,
             };
-            match pull {
-                Pull::Line(text) => {
-                    if !self.admit_line(peer, text) {
-                        break;
-                    }
-                }
-                Pull::Idle => break,
-                Pull::Gone => {
-                    self.client = None;
-                    break;
-                }
-                Pull::Bad(refusal) => {
-                    self.drop_client(refusal);
-                    break;
-                }
+            if !self.settle_pull(peer, pull) {
+                break;
+            }
+        }
+    }
+
+    /// 落定一条读取结果；返回是否继续读取当前轮。
+    fn settle_pull(&mut self, peer: Peer, pull: Pull) -> bool {
+        match pull {
+            Pull::Line(text) => self.admit_line(peer, text),
+            Pull::Idle => false,
+            Pull::Gone => {
+                self.client = None;
+                false
+            }
+            Pull::Bad(refusal) => {
+                self.drop_client(refusal);
+                false
             }
         }
     }
