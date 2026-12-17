@@ -78,6 +78,28 @@ pub enum Reason {
     StateUnwritable,
 }
 
+/// 原因到稳定 token 的唯一映射；顺序与枚举定义一致。
+const WORDS: [(Reason, &str); 8] = [
+    (Reason::NoAccel, "no-accel"),
+    (Reason::NoRuntime, "no-runtime"),
+    (Reason::NoModel, "no-model"),
+    (Reason::NoManifest, "no-manifest"),
+    (Reason::ManifestUnreadable, "manifest-unreadable"),
+    (Reason::DigestMismatch, "digest-mismatch"),
+    (Reason::AssetCorrupt, "asset-corrupt"),
+    (Reason::StateUnwritable, "state-unwritable"),
+];
+
+impl Reason {
+    /// 稳定 token；与 serde 的 kebab-case 拼写一致。
+    pub fn token(self) -> &'static str {
+        WORDS
+            .iter()
+            .find_map(|(reason, word)| (*reason == self).then_some(*word))
+            .unwrap_or_default()
+    }
+}
+
 impl Status {
     /// 解析 status 载荷；字段与枚举不受支持即拒绝。
     pub fn parse(bytes: &[u8]) -> Result<Self, Refusal> {

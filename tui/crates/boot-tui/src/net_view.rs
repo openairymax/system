@@ -174,14 +174,40 @@ fn mark(report: &Report, tier: Tier) -> Mark {
 
 /// 该层的线索；失败时优先用生产者给的 `hint`。
 fn detail(report: &Report, tier: Tier, mark: Mark) -> String {
-    match (tier, mark) {
-        (Tier::Device, Mark::Fail) => device_fail(report),
-        (Tier::Device, Mark::Pass) => device_ok(report),
-        (Tier::Link, Mark::Fail) => hint(report, "链路未建立"),
-        (Tier::Link, Mark::Pass) => named(report, "已建立"),
-        (Tier::Addr, Mark::Fail) => hint(report, "未取得地址"),
-        (Tier::Addr, Mark::Pass) => hint(report, "已取得地址"),
-        (_, Mark::Skip) => "未到".to_owned(),
+    if matches!(mark, Mark::Skip) {
+        return "未到".to_owned();
+    }
+    match tier {
+        Tier::Device => device_detail(report, mark),
+        Tier::Link => link_detail(report, mark),
+        Tier::Addr => addr_detail(report, mark),
+    }
+}
+
+/// 设备层线索：通过写网卡与驱动，失败区分缺固件与缺设备。
+fn device_detail(report: &Report, mark: Mark) -> String {
+    if matches!(mark, Mark::Pass) {
+        device_ok(report)
+    } else {
+        device_fail(report)
+    }
+}
+
+/// 链路层线索。
+fn link_detail(report: &Report, mark: Mark) -> String {
+    if matches!(mark, Mark::Pass) {
+        named(report, "已建立")
+    } else {
+        hint(report, "链路未建立")
+    }
+}
+
+/// 地址层线索。
+fn addr_detail(report: &Report, mark: Mark) -> String {
+    if matches!(mark, Mark::Pass) {
+        hint(report, "已取得地址")
+    } else {
+        hint(report, "未取得地址")
     }
 }
 

@@ -250,7 +250,7 @@ fn model_token(status: &model::Status) -> String {
     let Some(reason) = status.reason else {
         return state.to_owned();
     };
-    format!("{state}:{}", reason_token(reason))
+    format!("{state}:{}", reason.token())
 }
 
 /// 拓扑种类的词。
@@ -288,20 +288,6 @@ fn state_token(state: ModelState) -> &'static str {
         ModelState::Ready => "ready",
         ModelState::Degraded => "degraded",
         ModelState::Failed => "failed",
-    }
-}
-
-/// 降级原因的稳定 token；原样上屏，不做改写。
-fn reason_token(reason: Reason) -> &'static str {
-    match reason {
-        Reason::NoAccel => "no-accel",
-        Reason::NoRuntime => "no-runtime",
-        Reason::NoModel => "no-model",
-        Reason::NoManifest => "no-manifest",
-        Reason::ManifestUnreadable => "manifest-unreadable",
-        Reason::DigestMismatch => "digest-mismatch",
-        Reason::AssetCorrupt => "asset-corrupt",
-        Reason::StateUnwritable => "state-unwritable",
     }
 }
 

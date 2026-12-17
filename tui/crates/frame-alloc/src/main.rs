@@ -182,6 +182,14 @@ impl Stage<'_> {
 
 /// 开一对伪终端并把窗口定成 85×24；主端非阻塞。
 fn tty() -> Result<(OwnedFd, PathBuf), String> {
+    let master = open_tty()?;
+    win_size(&master)?;
+    let name = ptsname(&master, Vec::new()).map_err(|err| format!("取从端路径失败: {err}"))?;
+    Ok((master, PathBuf::from(name.to_string_lossy().into_owned())))
+}
+
+/// 打开伪终端主端并设为非阻塞。
+fn open_tty() -> Result<OwnedFd, String> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)
         .map_err(|err| format!("开伪终端主端失败: {err}"))?;
     grantpt(&master).map_err(|err| format!("授权伪终端失败: {err}"))?;
@@ -189,8 +197,13 @@ fn tty() -> Result<(OwnedFd, PathBuf), String> {
     let flags = fcntl_getfl(&master).map_err(|err| format!("读主端标志失败: {err}"))?;
     fcntl_setfl(&master, flags | OFlags::NONBLOCK)
         .map_err(|err| format!("设主端非阻塞失败: {err}"))?;
+    Ok(master)
+}
+
+/// 设置伪终端窗口尺寸。
+fn win_size(master: &OwnedFd) -> Result<(), String> {
     tcsetwinsize(
-        &master,
+        master,
         Winsize {
             ws_row: ROWS,
             ws_col: COLS,
@@ -198,9 +211,7 @@ fn tty() -> Result<(OwnedFd, PathBuf), String> {
             ws_ypixel: 0,
         },
     )
-    .map_err(|err| format!("设窗口尺寸失败: {err}"))?;
-    let name = ptsname(&master, Vec::new()).map_err(|err| format!("取从端路径失败: {err}"))?;
-    Ok((master, PathBuf::from(name.to_string_lossy().into_owned())))
+    .map_err(|err| format!("设窗口尺寸失败: {err}"))
 }
 
 /// 取走主端已到达的全部字节；终端缓冲不排空会把写出堵住。

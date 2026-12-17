@@ -113,11 +113,28 @@ fn style_of(theme: &mut Theme, sect: Sect) -> &mut Style {
 fn apply(theme: &mut Theme, sect: Sect, key: &str, val: &str, at: usize) -> Result<(), Refusal> {
     let style = style_of(theme, sect);
     match key {
-        "fg" => style.fg = color_of(val, at)?,
-        "bg" => style.bg = color_of(val, at)?,
-        "attrs" => style.attr = attrs_of(val, at)?,
-        _ => return Err(refuse_at(at, format!("未知主题键 {key}"))),
+        "fg" => set_fg(style, val, at),
+        "bg" => set_bg(style, val, at),
+        "attrs" => set_attrs(style, val, at),
+        _ => Err(refuse_at(at, format!("未知主题键 {key}"))),
     }
+}
+
+/// 写入前景色。
+fn set_fg(style: &mut Style, val: &str, at: usize) -> Result<(), Refusal> {
+    style.fg = color_of(val, at)?;
+    Ok(())
+}
+
+/// 写入背景色。
+fn set_bg(style: &mut Style, val: &str, at: usize) -> Result<(), Refusal> {
+    style.bg = color_of(val, at)?;
+    Ok(())
+}
+
+/// 写入属性。
+fn set_attrs(style: &mut Style, val: &str, at: usize) -> Result<(), Refusal> {
+    style.attr = attrs_of(val, at)?;
     Ok(())
 }
 

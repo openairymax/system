@@ -262,7 +262,7 @@ impl App {
         if key.action == crate::input::KeyAction::Release {
             return;
         }
-        if self.take_modal(key) || self.take_edit(key) {
+        if self.consumed(key) {
             return;
         }
         match keymap::lookup(key) {
@@ -271,6 +271,11 @@ impl App {
             Some(action) => self.perform(action),
             None => {}
         }
+    }
+
+    /// 确认框、命令面板与输入行先消化按键。
+    fn consumed(&mut self, key: &crate::input::KeyEvent) -> bool {
+        self.take_modal(key) || self.take_edit(key)
     }
 
     /// 确认框与命令面板是真模态；返回是否已消化这次按键。
@@ -777,17 +782,26 @@ impl App {
     /// 执行一个动作；直接按键与面板选中走同一条路径。
     fn perform(&mut self, action: Action) {
         match action {
-            Action::Quit | Action::Cancel => self.quit = true,
-            Action::Redraw => self.repaint(),
-            Action::Menu => self.palette.toggle(),
-            Action::Voice => self.toggle_voice(),
             Action::Up | Action::Down | Action::Enter => return,
             Action::Compose | Action::Ascii => return,
             Action::PageUp | Action::PageDown | Action::Top | Action::Bottom => {
                 return self.scroll_to(action);
             }
+            _ => {}
         }
+        self.apply(action);
         self.grid.touch_all();
+    }
+
+    /// 执行不改变回看位置的会话动作。
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::Quit | Action::Cancel => self.quit = true,
+            Action::Redraw => self.repaint(),
+            Action::Menu => self.palette.toggle(),
+            Action::Voice => self.toggle_voice(),
+            _ => {}
+        }
     }
 
     /// 整屏重画：版面清空交给下一帧，绘制器丢掉脏行记录。

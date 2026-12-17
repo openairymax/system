@@ -306,14 +306,8 @@ fn bit_at(bits: &[u8], base: usize, col: u32) -> bool {
 
 /// 样式到像素色：反显交换前景背景，加粗提亮，减淡压暗。
 fn colors(style: Style) -> (u32, u32) {
-    let mut fg = match style.fg {
-        Color::Default => DEFAULT_FG,
-        Color::Idx(index) => idx_color(index),
-    };
-    let mut bg = match style.bg {
-        Color::Default => DEFAULT_BG,
-        Color::Idx(index) => idx_color(index),
-    };
+    let mut fg = ink(style.fg, DEFAULT_FG);
+    let mut bg = ink(style.bg, DEFAULT_BG);
     if style.attr.has(Attr::REV) {
         std::mem::swap(&mut fg, &mut bg);
     }
@@ -324,6 +318,14 @@ fn colors(style: Style) -> (u32, u32) {
         fg = dim(fg);
     }
     (fg, bg)
+}
+
+/// 把屏幕色折成 RGB；默认色用给定的回退值。
+fn ink(color: Color, fallback: u32) -> u32 {
+    match color {
+        Color::Default => fallback,
+        Color::Idx(index) => idx_color(index),
+    }
 }
 
 /// xterm 256 色索引到 RGB。
@@ -358,32 +360,40 @@ fn dim(rgb: u32) -> u32 {
 
 /// 按码点在排序图集里二分找字形位图。
 fn glyph_of(ch: char) -> Option<&'static [u8]> {
-    let data = ATLAS;
-    if data.len() < HEAD || &data[..8] != MAGIC {
-        return None;
-    }
-    let count = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
-    let cp = ch as u32;
+    let count = glyph_count()?;
+    seek(ch as u32, count)
+}
+
+/// 在已排序的字形记录里二分码点。
+fn seek(cp: u32, count: usize) -> Option<&'static [u8]> {
     let (mut lo, mut hi) = (0usize, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
         let start = HEAD + mid * REC_BYTES;
-        if start + REC_BYTES > data.len() {
-            return None;
-        }
-        let key = u32::from_le_bytes([
-            data[start],
-            data[start + 1],
-            data[start + 2],
-            data[start + 3],
-        ]);
+        let key = key_at(start)?;
         match key.cmp(&cp) {
-            Ordering::Equal => return Some(&data[start + CP_BYTES..start + REC_BYTES]),
+            Ordering::Equal => return Some(&ATLAS[start + CP_BYTES..start + REC_BYTES]),
             Ordering::Less => lo = mid + 1,
             Ordering::Greater => hi = mid,
         }
     }
     None
+}
+
+/// 图集头校验与字形数。
+fn glyph_count() -> Option<usize> {
+    if ATLAS.len() < HEAD || &ATLAS[..8] != MAGIC {
+        return None;
+    }
+    Some(u32::from_le_bytes([ATLAS[8], ATLAS[9], ATLAS[10], ATLAS[11]]) as usize)
+}
+
+/// 读一条字形记录的码点；记录越界即失败。
+fn key_at(start: usize) -> Option<u32> {
+    let record = ATLAS.get(start..start + REC_BYTES)?;
+    Some(u32::from_le_bytes([
+        record[0], record[1], record[2], record[3],
+    ]))
 }
 
 /// 像素格式与行跨度是否相互吻合。
