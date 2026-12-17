@@ -230,8 +230,7 @@ def _plan(cfg: Coexist, found: matrix.Matrix, mode: Mode, *,
                 seen.source.value, seen.cores)
 
 
-def _notes(found: matrix.Matrix, seen: Reading,
-           present: bool) -> tuple[str, ...]:
+def _policy_notes(found: matrix.Matrix) -> list[str]:
     items: list[str] = []
     if found.flag(matrix.GOVERNOR) is matrix.Flag.NO:
         items.append("调频非 performance：实时延迟受省电策略影响")
@@ -239,13 +238,22 @@ def _notes(found: matrix.Matrix, seen: Reading,
         items.append("未隔离 CPU：实时与桌面共享全部核心")
     if found.flag(matrix.THREADIRQS) is matrix.Flag.NO:
         items.append("中断未线程化：延迟抖动可能来自硬中断")
-    if present and seen.source is Source.NONE:
-        items.append("无 CPU 争用读数：按基线权重运行")
-    if present and seen.source is Source.LOAD:
-        items.append(
-            f"无 PSI 计数：以 {seen.cores} 核 1 分钟负载均值判定"
-        )
-    return tuple(items)
+    return items
+
+
+def _read_notes(seen: Reading, present: bool) -> list[str]:
+    if not present:
+        return []
+    if seen.source is Source.NONE:
+        return ["无 CPU 争用读数：按基线权重运行"]
+    if seen.source is Source.LOAD:
+        return [f"无 PSI 计数：以 {seen.cores} 核 1 分钟负载均值判定"]
+    return []
+
+
+def _notes(found: matrix.Matrix, seen: Reading,
+           present: bool) -> tuple[str, ...]:
+    return tuple(_policy_notes(found) + _read_notes(seen, present))
 
 
 def _sample(cfg: Coexist) -> Reading:
