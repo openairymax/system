@@ -101,17 +101,10 @@ write_mid()
     fi
 }
 
-ensure_mid()
+mid_from_uuid()
 {
     local raw id=""
-    if valid_mid; then
-        MID_SRC="present"
-        return 0
-    fi
-    if "$MIDSETUP" --root="$ROOT" >/dev/null 2>&1 && valid_mid; then
-        MID_SRC="setup"
-        return 0
-    fi
+
     if [ ! -r "$UUID" ]; then
         printf '[首启] machine-id 生成失败：%s 不可读\n' "$UUID" >&2
         return 1
@@ -122,6 +115,20 @@ ensure_mid()
         printf '[首启] machine-id 生成失败：%s 不是有效 UUID\n' "$UUID" >&2
         return 1
     fi
+    return 0
+}
+
+ensure_mid()
+{
+    if valid_mid; then
+        MID_SRC="present"
+        return 0
+    fi
+    if "$MIDSETUP" --root="$ROOT" >/dev/null 2>&1 && valid_mid; then
+        MID_SRC="setup"
+        return 0
+    fi
+    mid_from_uuid || return $?
     MID_SRC="uuid"
 }
 
