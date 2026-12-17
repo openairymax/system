@@ -138,17 +138,22 @@ def _wipe(blocks: Dict[str, List[Record]], chosen: set, folder: Path,
     return written
 
 
+def _kept(rec: Record, chosen: set,
+          fills: List[Fill]) -> Optional[Record]:
+    if not rec.deleted and rec.item.id in chosen:
+        return None if fills else Record(rec.item, True)
+    return rec
+
+
 def _shape(blocks: Dict[str, List[Record]], chosen: set,
            fills: List[Fill]) -> Dict[str, List[Record]]:
     shape: Dict[str, List[Record]] = {}
     for name, rows in blocks.items():
         kept = []
         for rec in rows:
-            if not rec.deleted and rec.item.id in chosen:
-                if not fills:
-                    kept.append(Record(rec.item, True))
-            else:
-                kept.append(rec)
+            out = _kept(rec, chosen, fills)
+            if out is not None:
+                kept.append(out)
         if kept:
             shape[name] = kept
     return shape

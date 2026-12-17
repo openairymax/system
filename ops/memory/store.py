@@ -59,6 +59,31 @@ DATA = "data"
 INDEX = "index.airyidx"
 META = "meta.json"
 CHECKSUM = "checksum.sha256"
+
+
+def _files(folder: Path) -> Tuple[int, int]:
+    removed, freed = 0, 0
+    for name in (INDEX, CHECKSUM, META):
+        path = folder / name
+        if path.is_file() or path.is_symlink():
+            freed += path.lstat().st_size
+            path.unlink()
+            removed += 1
+    return removed, freed
+
+
+def _blocks(data: Path) -> Tuple[int, int]:
+    if data.is_symlink():
+        raise BadStore(f"拒绝符号链接: {data}")
+    if not data.is_dir():
+        return 0, 0
+    removed, freed = 0, 0
+    for path in data.iterdir():
+        freed += path.lstat().st_size
+        path.unlink()
+        removed += 1
+    data.rmdir()
+    return removed, freed
 LOCK = ".lock"
 STAGING = "data.new"
 RETIRED = "data.old"
@@ -233,24 +258,10 @@ class Store:
              archived: bool = False) -> Tuple[int, int]:
         folder = self._guard(self.folder(level, ident, archived))
         need(folder.is_dir(), f"记忆仓库不存在: {ident}", BadStore)
-        removed, freed = 0, 0
-        for name in (INDEX, CHECKSUM, META):
-            path = folder / name
-            if path.is_file() or path.is_symlink():
-                freed += path.lstat().st_size
-                path.unlink()
-                removed += 1
-        data = folder / DATA
-        if data.is_symlink():
-            raise BadStore(f"拒绝符号链接: {data}")
-        if data.is_dir():
-            for path in data.iterdir():
-                freed += path.lstat().st_size
-                path.unlink()
-                removed += 1
-            data.rmdir()
+        removed, freed = _files(folder)
+        gone, space = _blocks(folder / DATA)
         folder.rmdir()
-        return removed, freed
+        return removed + gone, freed + space
 
     def mark_defrag(self, level: Any, ident: Any, stamp: int) -> None:
         folder = self._guard(self.folder(level, ident))

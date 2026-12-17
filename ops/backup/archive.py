@@ -166,21 +166,16 @@ def _corrupt(exc: BaseException) -> BadIntegrity:
     return BadIntegrity(f"归档损坏: {exc}")
 
 
-def _tar_reader(path: Path, codec: str):
-    if codec == "gzip":
-        return tarfile.open(path, mode="r:gz"), (lambda: None)
+def _zstd_reader(path: Path):
+    raw = _zstd.open(path, "rb")
+    try:
+        return tarfile.open(fileobj=raw, mode="r|"), raw.close
+    except Exception:
+        raw.close()
+        raise
 
-    if _zstd is not None:
-        raw = _zstd.open(path, "rb")
-        try:
-            return tarfile.open(fileobj=raw, mode="r|"), raw.close
-        except Exception:
-            raw.close()
-            raise
 
-    if ZSTD_BIN is None:
-        raise BadStore("zstd 不可用，无法读取归档")
-
+def _proc_reader(path: Path):
     proc = subprocess.Popen([ZSTD_BIN, "-dc", str(path)],
                             stdout=subprocess.PIPE)
     assert proc.stdout is not None
@@ -200,6 +195,16 @@ def _tar_reader(path: Path, codec: str):
             raise BadIntegrity(f"zstd 解压失败，退出码 {rc}")
 
     return tar, close
+
+
+def _tar_reader(path: Path, codec: str):
+    if codec == "gzip":
+        return tarfile.open(path, mode="r:gz"), (lambda: None)
+    if _zstd is not None:
+        return _zstd_reader(path)
+    if ZSTD_BIN is None:
+        raise BadStore("zstd 不可用，无法读取归档")
+    return _proc_reader(path)
 
 
 _MEMBER_KINDS = ("isfile", "isdir", "issym", "islnk")
