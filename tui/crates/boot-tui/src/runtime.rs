@@ -131,29 +131,7 @@ fn spawn_ime() -> (Sender<Ask>, Receiver<Reply>) {
     let session = format!("boot-tui-{}", std::process::id());
     let spawned = thread::Builder::new()
         .name("ime".to_owned())
-        .spawn(move || {
-            let mut ime = Ime::new(boot_ime::SOCKET, session);
-            ime.probe();
-            let _ = out.send(Reply {
-                status: ime.status(),
-                outcome: None,
-            });
-            for ask in rx {
-                let outcome = match ask {
-                    Ask::Key(byte) => ime.key(char::from(byte).to_string()),
-                    Ask::Select(at) => ime.select(at),
-                    Ask::Commit => ime.commit().map(Outcome::Commit),
-                    Ask::Reset => ime.reset(),
-                };
-                let reply = Reply {
-                    status: ime.status(),
-                    outcome,
-                };
-                if out.send(reply).is_err() {
-                    break;
-                }
-            }
-        });
+        .spawn(move || ime_thread(Ime::new(boot_ime::SOCKET, session), rx, out));
     if spawned.is_err() {
         let _ = fallback.send(Reply {
             status: Some("down"),
@@ -161,6 +139,34 @@ fn spawn_ime() -> (Sender<Ask>, Receiver<Reply>) {
         });
     }
     (tx, replies)
+}
+
+/// 输入法工作线程体：先报探测状态，再按序处理请求直到输出端关闭。
+fn ime_thread(mut ime: Ime, rx: Receiver<Ask>, out: Sender<Reply>) {
+    ime.probe();
+    let _ = out.send(Reply {
+        status: ime.status(),
+        outcome: None,
+    });
+    for ask in rx {
+        if out.send(ime_reply(&mut ime, ask)).is_err() {
+            break;
+        }
+    }
+}
+
+/// 处理一条按键或命令请求并刷新状态栏快照。
+fn ime_reply(ime: &mut Ime, ask: Ask) -> Reply {
+    let outcome = match ask {
+        Ask::Key(byte) => ime.key(char::from(byte).to_string()),
+        Ask::Select(at) => ime.select(at),
+        Ask::Commit => ime.commit().map(Outcome::Commit),
+        Ask::Reset => ime.reset(),
+    };
+    Reply {
+        status: ime.status(),
+        outcome,
+    }
 }
 
 /// 后台状态面通道：起线程、回一条、主循环非阻塞取。
