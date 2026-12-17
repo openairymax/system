@@ -386,15 +386,23 @@ dm_core() {
 # 自己读 core，不经过 coredumpctl 的解析路径；取最近一次 lightdm 的 core
 # 交给它，帧名与模块偏移才是可定位的那份证据。导出与解栈各自限时，解不出
 # 就整段跳过：取证不得变成新的卡点。
+dm_dump() {
+    command -v eu-stack >/dev/null 2>&1 || return 1
+    command -v coredumpctl >/dev/null 2>&1 || return 1
+    timeout "${JTIMEOUT}" coredumpctl dump -n 1 lightdm \
+        --output="${DMCORE}" >/dev/null 2>&1 || :
+    [ -s "${DMCORE}" ]
+}
+
+dm_sym() {
+    timeout "${JTIMEOUT}" eu-stack -e "${DMBIN}" -c "${DMCORE}" 2>&1 || :
+}
+
 dm_stack() {
     local out=''
 
-    command -v eu-stack >/dev/null 2>&1 || return 0
-    command -v coredumpctl >/dev/null 2>&1 || return 0
-    timeout "${JTIMEOUT}" coredumpctl dump -n 1 lightdm \
-        --output="${DMCORE}" >/dev/null 2>&1 || :
-    [ -s "${DMCORE}" ] || return 0
-    out="$(timeout "${JTIMEOUT}" eu-stack -e "${DMBIN}" -c "${DMCORE}" 2>&1)" || :
+    dm_dump || return 0
+    out="$(dm_sym)"
     rm -f "${DMCORE}" 2>/dev/null || :
     puts "AIRYMAX-BOOT-DM frame" <<<"$(printf '%s\n' "${out}" |
         head -n "${DMTAIL}")"
