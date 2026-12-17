@@ -374,6 +374,23 @@ def _blank(groups: tuple[str, ...], state: str, note: str,
     )
 
 
+def _gate(
+    groups: tuple[str, ...],
+    found,
+    layout,
+) -> tuple[Seed, ...] | None:
+    if found is None or layout is None:
+        return _blank(groups, ABSENT, _absence(found is None))
+    if not layout.supported:
+        return _blank(groups, KEPT, "内核按全局预算统一限流，无需按组补写",
+                      layout)
+    if found.total < 0:
+        return _blank(groups, KEPT, "内核不限预算", layout)
+    if found.total == 0:
+        return _blank(groups, BLOCKED, "全局预算为 0", layout)
+    return None
+
+
 def seed(
     policy: Policy,
     groups: tuple[str, ...],
@@ -387,15 +404,10 @@ def seed(
     """
     found = sysctl.budget(policy)
     layout = cgroup.detect(policy.cgroup_root)
-    if found is None or layout is None:
-        return _blank(groups, ABSENT, _absence(found is None))
-    if not layout.supported:
-        return _blank(groups, KEPT, "内核按全局预算统一限流，无需按组补写",
-                      layout)
-    if found.total < 0:
-        return _blank(groups, KEPT, "内核不限预算", layout)
-    if found.total == 0:
-        return _blank(groups, BLOCKED, "全局预算为 0", layout)
+    early = _gate(groups, found, layout)
+    if early is not None:
+        return early
+    assert found is not None and layout is not None
     return tuple(
         _seed_one(policy, layout, found.total, found.period, name)
         for name in groups
