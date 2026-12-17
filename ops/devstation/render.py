@@ -42,6 +42,23 @@ def _flat(row) -> str:
     return " ".join(_cell(value) for value in row.values()).lower()
 
 
+def _filter(rows: list, needle: str) -> list:
+    if not needle:
+        return rows
+    low = needle.lower()
+    return [row for row in rows if low in _flat(row)]
+
+
+def _lines(rows: list, cols: tuple, width: int, cap: int) -> list:
+    out = [_fit("  ".join(cols), width)]
+    if rows:
+        out.extend(_fit(_row(row, cols), width)
+                   for row in rows[-(cap - 1):])
+    else:
+        out.append("(空)")
+    return out
+
+
 def _body(sec, name: str, needle: str, width: int, cap: int) -> list:
     """生成面板正文；cap 为最大行数，含列名行。"""
     if cap <= 0:
@@ -50,17 +67,8 @@ def _body(sec, name: str, needle: str, width: int, cap: int) -> list:
         return [_fit("[%s] unavailable: %s" % (sec.name, sec.reason),
                      width)]
     cols = COLS.get(name, ())
-    rows = list(sec.rows)
-    if needle:
-        low = needle.lower()
-        rows = [row for row in rows if low in _flat(row)]
-    out = [_fit("  ".join(cols), width)]
-    if rows:
-        out.extend(_fit(_row(row, cols), width)
-                   for row in rows[-(cap - 1):])
-    else:
-        out.append("(空)")
-    return out[:cap]
+    rows = _filter(list(sec.rows), needle)
+    return _lines(rows, cols, width, cap)[:cap]
 
 
 def _foot(name: str, needle: str, width: int) -> str:
