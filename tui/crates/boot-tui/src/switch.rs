@@ -73,28 +73,55 @@ pub fn read_mode(dir: &Path) -> Option<Choice> {
 pub fn begin(dir: &Path) -> io::Result<Option<Guard>> {
     ensure_dir(dir)?;
     let path = dir.join(LOCK);
-    let pid = std::process::id();
-    for _ in 0..2 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                writeln!(file, "{pid}")?;
-                return Ok(Some(Guard { path }));
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                if busy(dir) {
-                    return Ok(None);
-                }
-                fs::remove_file(&path).ok();
-            }
-            Err(err) => return Err(err),
-        }
+    if claim(dir, &path, std::process::id())? {
+        return Ok(Some(Guard { path }));
     }
     Ok(None)
+}
+
+/// 取锁：陈旧锁回收后重试一次，仍被占用或仍不可取则放弃。
+fn claim(dir: &Path, path: &Path, pid: u32) -> io::Result<bool> {
+    for _ in 0..2 {
+        match acquire(dir, path, pid)? {
+            Attempt::Held => return Ok(true),
+            Attempt::Busy => return Ok(false),
+            Attempt::Stale => {}
+        }
+    }
+    Ok(false)
+}
+
+/// 取锁的一次尝试结论。
+enum Attempt {
+    /// 已写入 PID 并持有锁。
+    Held,
+    /// 已有存活事务持锁。
+    Busy,
+    /// 锁文件陈旧并已回收，可再试一次。
+    Stale,
+}
+
+/// 单次取锁：新建锁写入 PID，遇已有锁则判活或回收。
+fn acquire(dir: &Path, path: &Path, pid: u32) -> io::Result<Attempt> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => {
+            use std::io::Write;
+            writeln!(file, "{pid}")?;
+            Ok(Attempt::Held)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            if busy(dir) {
+                return Ok(Attempt::Busy);
+            }
+            fs::remove_file(path).ok();
+            Ok(Attempt::Stale)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// 是否有存活事务持锁；锁文件不可读按持锁处理，宁可拒绝也不双写。
