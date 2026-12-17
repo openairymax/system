@@ -329,6 +329,28 @@ def _zero(token: str) -> bool:
         return False
 
 
+def _gated(gates: list[str], fallback: str) -> str:
+    return BLOCKED if gates else fallback
+
+
+def _neg(gates: list[str]) -> str:
+    return BLOCKED if RTPRIO_ZERO in gates else UNLIMITED
+
+
+def _total_v(
+    total: int,
+    layout: Layout | None,
+    gates: list[str],
+) -> str:
+    if total < 0:
+        return _neg(gates)
+    if total == 0:
+        return BLOCKED
+    if layout is None:
+        return UNKNOWN
+    return _gated(gates, BUDGETED)
+
+
 def _verdict(
     unreadable: bool,
     total: int | None,
@@ -338,13 +360,7 @@ def _verdict(
     """全局不限时实时可用；全局有限时任一门禁命中即 blocked。"""
     if unreadable or total is None:
         return UNKNOWN
-    if total < 0:
-        return BLOCKED if RTPRIO_ZERO in gates else UNLIMITED
-    if total == 0:
-        return BLOCKED
-    if layout is None:
-        return UNKNOWN
-    return BLOCKED if gates else BUDGETED
+    return _total_v(total, layout, gates)
 
 
 def _blank(groups: tuple[str, ...], state: str, note: str,
