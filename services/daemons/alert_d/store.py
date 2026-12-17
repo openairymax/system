@@ -105,42 +105,56 @@ class Store:
     ) -> list[dict[str, Any]]:
         if not self.archive.is_dir():
             return []
+        want = {
+            "severity": severity.upper() if severity is not None else None,
+            "source": source,
+            "agent": agent,
+            "code": code,
+        }
         out: list[dict[str, Any]] = []
         for path in sorted(self.archive.glob("*.jsonl")):
-            try:
-                handle = path.open("r", encoding="utf-8")
-            except OSError as exc:
-                raise ValueError(f"{path}: {exc}") from exc
-            with handle:
-                for lineno, line in enumerate(handle, 1):
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        raise ValueError(f"{path}:{lineno}: {exc}") from exc
-                    if not self._keep(row, severity, source, agent, code, since_ns):
-                        continue
-                    out.append(row)
-                    if len(out) >= limit:
-                        return out
+            self._collect(path, want, since_ns, limit, out)
+            if len(out) >= limit:
+                break
         return out
+
+    def _collect(
+        self,
+        path: Path,
+        want: Mapping[str, Any],
+        since_ns: int,
+        limit: int,
+        out: list[dict[str, Any]],
+    ) -> None:
+        try:
+            handle = path.open("r", encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        with handle:
+            for lineno, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                row = self._row(path, lineno, line)
+                if not self._keep(row, want, since_ns):
+                    continue
+                out.append(row)
+                if len(out) >= limit:
+                    return
+
+    @staticmethod
+    def _row(path: Path, lineno: int, line: str) -> dict[str, Any]:
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{lineno}: {exc}") from exc
 
     @staticmethod
     def _keep(
         row: Mapping[str, Any],
-        severity: str | None,
-        source: str | None,
-        agent: int | None,
-        code: int | None,
+        want: Mapping[str, Any],
         since_ns: int,
     ) -> bool:
-        if severity is not None and row.get("severity") != severity.upper():
-            return False
-        if source is not None and row.get("source") != source:
-            return False
-        if agent is not None and row.get("agent") != agent:
-            return False
-        if code is not None and row.get("code") != code:
-            return False
+        for key, value in want.items():
+            if value is not None and row.get(key) != value:
+                return False
         return int(row.get("ts_ns", 0)) >= since_ns
