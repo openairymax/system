@@ -235,32 +235,60 @@ impl Raster<'_> {
     fn draw_cell(&mut self, x0: u32, cell: Cell) {
         let style = cell.style();
         let (fg, bg) = colors(style);
-        let span = if cell.width() == 2 { WIDE_W } else { CELL_W };
+        let span = cell_span(cell.width());
         self.fill_rect(x0, span, bg);
         let Some(bits) = glyph_of(cell.ch()).or_else(|| glyph_of('?')) else {
             return;
         };
         let bold = style.attr.has(Attr::BOLD);
+        self.draw_bits(x0, span, bits, fg, bold);
+        if style.attr.has(Attr::UNDER) {
+            self.draw_under(x0, span, fg);
+        }
+    }
+
+    /// 逐行点亮字形位图；加粗时右侧补一列。
+    fn draw_bits(&mut self, x0: u32, span: u32, bits: &[u8], fg: u32, bold: bool) {
         for row in 0..CELL_H {
             let base = (row as usize) * 4;
             for col in 0..span {
-                let byte = bits[base + (col as usize >> 3)];
-                if byte & (0x80 >> (col & 7)) == 0 {
-                    continue;
+                if bit_at(bits, base, col) {
+                    self.put(x0 + col, row, fg);
+                    self.put_pair(x0, col, span, row, fg, bold);
                 }
-                self.put(x0 + col, row, fg);
-                if bold && col + 1 < span {
-                    self.put(x0 + col + 1, row, fg);
-                }
-            }
-        }
-        if style.attr.has(Attr::UNDER) {
-            let row = CELL_H - 2;
-            for col in 0..span {
-                self.put(x0 + col, row, fg);
             }
         }
     }
+
+    /// 加粗的右邻像素，仅当同一单元内还有下一列。
+    fn put_pair(&mut self, x0: u32, col: u32, span: u32, row: u32, fg: u32, bold: bool) {
+        if bold && col + 1 < span {
+            self.put(x0 + col + 1, row, fg);
+        }
+    }
+
+    /// 下划线占倒数第二行。
+    fn draw_under(&mut self, x0: u32, span: u32, fg: u32) {
+        let row = CELL_H - 2;
+        for col in 0..span {
+            self.put(x0 + col, row, fg);
+        }
+    }
+}
+
+/// 单元宽度：双宽字形占两格。
+fn cell_span(width: u8) -> u32 {
+    if width == 2 {
+        WIDE_W
+    } else {
+        CELL_W
+    }
+}
+
+/// 字形位图在第 col 列的墨点。
+fn bit_at(bits: &[u8], base: usize, col: u32) -> bool {
+    let byte = bits[base + (col as usize >> 3)];
+    byte & (0x80 >> (col & 7)) != 0
 }
 
 /// 样式到像素色：反显交换前景背景，加粗提亮，减淡压暗。
@@ -345,18 +373,31 @@ fn glyph_of(ch: char) -> Option<&'static [u8]> {
     None
 }
 
+/// 像素格式与行跨度是否相互吻合。
+fn geom_ok(width: u32, stride: u32, bpp: u32) -> bool {
+    if !matches!(bpp, 16 | 32) {
+        return false;
+    }
+    width.checked_mul(bpp / 8).is_some_and(|row| stride >= row)
+}
+
+/// 可见像素尺寸换算成字符网格。
+fn grid_of(width: u32, height: u32) -> Option<(u16, u16)> {
+    let cols = u16::try_from(width / CELL_W).ok()?;
+    let rows = u16::try_from(height / CELL_H).ok()?;
+    (cols > 0 && rows > 0).then_some((cols, rows))
+}
+
 /// 校验 sysfs 可见几何并换算成网格尺寸。
 fn geometry() -> Option<(u32, u32, u32, u32, u16, u16)> {
     let (width, height) = fb_size()?;
     let stride = read_u32("stride")?;
     let bpp = read_u32("bits_per_pixel")?;
-    let row = width.checked_mul(bpp / 8)?;
-    if !matches!(bpp, 16 | 32) || stride < row {
+    if !geom_ok(width, stride, bpp) {
         return None;
     }
-    let cols = u16::try_from(width / CELL_W).ok()?;
-    let rows = u16::try_from(height / CELL_H).ok()?;
-    (cols > 0 && rows > 0).then_some((width, height, stride, bpp, cols, rows))
+    let (cols, rows) = grid_of(width, height)?;
+    Some((width, height, stride, bpp, cols, rows))
 }
 
 /// 读 sysfs 里的可见几何。
