@@ -112,6 +112,13 @@ def advice(state: str) -> str:
     return ADVICE.get(state, ADVICE[UNKNOWN])
 
 
+def _split(item: str) -> tuple[str, str]:
+    index = 0
+    while index < len(item) and item[index].isdigit():
+        index += 1
+    return item[:index], item[index:]
+
+
 def size(text: str) -> int:
     """把 ``12G`` / ``512M`` / ``1GiB`` / 纯字节换成字节数。
 
@@ -121,10 +128,7 @@ def size(text: str) -> int:
     item = text.strip().upper().replace(" ", "")
     if item.endswith("IB"):
         item = item[:-2] + "B"
-    index = 0
-    while index < len(item) and item[index].isdigit():
-        index += 1
-    head, tail = item[:index], item[index:]
+    head, tail = _split(item)
     if not head:
         return 0
     factor = UNITS.get(tail or "B")
