@@ -178,25 +178,41 @@ impl Dictionary {
     /// 解析并校验整份词典；任何结构错误都整份拒绝。
     pub fn load(bytes: &[u8]) -> Result<Self, LoadError> {
         let header = read_header(bytes)?;
-        let table = HEADER_LEN
-            .checked_add(header.entries * ENTRY_LEN)
-            .ok_or(LoadError::Bounds)?;
-        let pool_end = table.checked_add(header.pool).ok_or(LoadError::Bounds)?;
-        if pool_end > bytes.len() {
-            return Err(LoadError::Bounds);
-        }
+        let (table, pool_end) = layout(&header, bytes.len())?;
         verify(bytes, header.checksum)?;
-
-        let pools = bytes[table..pool_end].as_ref();
-        let texts = &bytes[pool_end..];
-        let mut entries = Vec::with_capacity(header.entries);
-        for index in 0..header.entries {
-            let raw = &bytes[HEADER_LEN + index * ENTRY_LEN..][..ENTRY_LEN];
-            entries.push(read_entry(raw, pools, texts)?);
-        }
+        let entries = read_entries(bytes, &header, table, pool_end)?;
         ensure_order(&entries)?;
         Ok(Self { entries })
     }
+}
+
+/// 由头字段算出表项区起点与拼音池终点；越界即拒绝。
+fn layout(header: &Header, len: usize) -> Result<(usize, usize), LoadError> {
+    let table = HEADER_LEN
+        .checked_add(header.entries * ENTRY_LEN)
+        .ok_or(LoadError::Bounds)?;
+    let pool_end = table.checked_add(header.pool).ok_or(LoadError::Bounds)?;
+    if pool_end > len {
+        return Err(LoadError::Bounds);
+    }
+    Ok((table, pool_end))
+}
+
+/// 按表项区顺序解码全部词条；池与文本区边界已由 [`layout`] 保证。
+fn read_entries(
+    bytes: &[u8],
+    header: &Header,
+    table: usize,
+    pool_end: usize,
+) -> Result<Vec<Entry>, LoadError> {
+    let pools = &bytes[table..pool_end];
+    let texts = &bytes[pool_end..];
+    let mut entries = Vec::with_capacity(header.entries);
+    for index in 0..header.entries {
+        let raw = &bytes[HEADER_LEN + index * ENTRY_LEN..][..ENTRY_LEN];
+        entries.push(read_entry(raw, pools, texts)?);
+    }
+    Ok(entries)
 }
 
 /// 读取并校验 24 字节头。
