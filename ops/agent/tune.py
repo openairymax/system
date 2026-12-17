@@ -47,18 +47,27 @@ def _merge(base: dict[str, Any], opts: dict[str, Any],
     return out
 
 
-def apply(agent: Agent, cfg: Any, opts: dict[str, Any],
-          stamp: int = 0) -> None:
+def _admit(agent: Agent, opts: dict[str, Any]) -> bool:
     need(agent.state not in _LOCKED,
          f"Agent {agent.id}: {agent.state.value} 不允许调优", BadState)
     auto = bool(opts.get("auto"))
     explicit = [key for key in _SCHED + _MEM if opts.get(key) is not None]
     need(not (auto and explicit), "--auto 不能与显式参数同时使用", BadInput)
     need(auto or explicit, "tune 至少需要一个参数或 --auto", BadInput)
+    return auto
+
+
+def _base(agent: Agent, cfg: Any,
+          auto: bool) -> tuple[dict[str, Any], dict[str, Any]]:
     if auto:
-        sched, memory = _defaults(cfg)
-    else:
-        sched, memory = dict(agent.sched), dict(agent.memory)
+        return _defaults(cfg)
+    return dict(agent.sched), dict(agent.memory)
+
+
+def apply(agent: Agent, cfg: Any, opts: dict[str, Any],
+          stamp: int = 0) -> None:
+    auto = _admit(agent, opts)
+    sched, memory = _base(agent, cfg, auto)
     sched = _merge(sched, opts, _SCHED)
     memory = _merge(memory, opts, _MEM)
     need_sched(sched)
