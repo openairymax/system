@@ -122,20 +122,29 @@ def _assets(obj) -> tuple[model.Asset, ...]:
     return assets
 
 
+def _size(obj, path: str) -> int:
+    size = obj["size"]
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise Failure(f"资产 {path} 的 size 非法", model.Reason.ASSET_CORRUPT)
+    return size
+
+
+def _digest(obj, path: str) -> str:
+    digest = obj["sha256"]
+    if not isinstance(digest, str) or not HEX.match(digest):
+        raise Failure(f"资产 {path} 的 sha256 非法",
+                      model.Reason.DIGEST_MISMATCH)
+    return digest
+
+
 def _asset(obj) -> model.Asset:
     if not isinstance(obj, dict):
         raise Failure("资产项必须是对象", model.Reason.ASSET_CORRUPT)
     _keys(obj, model.ASSET_FIELDS, model.Reason.ASSET_CORRUPT)
     path = _text(obj, "path")
     _safe(path)
-    size = obj["size"]
-    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-        raise Failure(f"资产 {path} 的 size 非法", model.Reason.ASSET_CORRUPT)
-    digest = obj["sha256"]
-    if not isinstance(digest, str) or not HEX.match(digest):
-        raise Failure(f"资产 {path} 的 sha256 非法",
-                      model.Reason.DIGEST_MISMATCH)
-    return model.Asset(path=path, size=size, sha256=digest)
+    return model.Asset(path=path, size=_size(obj, path),
+                       sha256=_digest(obj, path))
 
 
 def _safe(path: str) -> None:

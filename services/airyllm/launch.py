@@ -85,19 +85,27 @@ def run(root: str | Path | None = None,
     result, argv, need = plan(root, present if present is not None
                               else accel.present(rows))
     if not argv:
-        print(f"airy-llm: {report.token(result)}", file=sys.stderr)
-        _decline(rows)
-        return EXIT_UNAVAILABLE
+        return _fail(result, rows)
     if _refuse(need, check):
         return EXIT_REFUSED
-    if result.state is model.State.DEGRADED:
-        print(f"airy-llm: {report.token(result)}", file=sys.stderr)
-        _decline(rows)
+    _soft(result, rows)
     try:
         os.execve(argv[0], argv, runtime.loader_env(argv[0]))
     except OSError as exc:
         print(f"airy-llm: exec: {exc}", file=sys.stderr)
     return EXIT_UNAVAILABLE
+
+
+def _fail(result: model.Status, rows: tuple[accel.Observation, ...]) -> int:
+    print(f"airy-llm: {report.token(result)}", file=sys.stderr)
+    _decline(rows)
+    return EXIT_UNAVAILABLE
+
+
+def _soft(result: model.Status, rows: tuple[accel.Observation, ...]) -> None:
+    if result.state is model.State.DEGRADED:
+        print(f"airy-llm: {report.token(result)}", file=sys.stderr)
+        _decline(rows)
 
 
 def _refuse(need: int, check: Callable[[int], admit.Verdict] | None
