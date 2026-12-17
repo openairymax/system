@@ -213,6 +213,46 @@ def _check_member(member: tarfile.TarInfo) -> None:
         raise BadIntegrity(f"归档成员类型不受支持: {member.name}")
 
 
+def _reader(path: Path, codec: str):
+    """打开归档读取器；可预期的读取失败统一转成损坏证据。"""
+    try:
+        return _tar_reader(path, codec)
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise _corrupt(exc) from exc
+
+
+def _member_in(tar: tarfile.TarFile, member: tarfile.TarInfo,
+               target: Path, keep: Callable[[str], bool] | None) -> int:
+    """写出单个成员，返回它是否计入普通文件数。"""
+    _check_member(member)
+    if keep is not None and not keep(member.name):
+        return 0
+    files = 1 if member.isfile() else 0
+    tar.extract(member, path=target, filter="data")
+    return files
+
+
+def _drain(tar: tarfile.TarFile, target: Path,
+           keep: Callable[[str], bool] | None) -> int:
+    """按过滤器遍历写出全部成员；读取中断按损坏处理。"""
+    files = 0
+    try:
+        for member in tar:
+            files += _member_in(tar, member, target, keep)
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise _corrupt(exc) from exc
+    return files
+
+
+def _close(tar: tarfile.TarFile, closer: Callable[[], None]) -> None:
+    """解包收尾：关闭 tar 的失败可忽略，解码器自身报错必须上抛。"""
+    try:
+        tar.close()
+    except (tarfile.TarError, OSError, EOFError):
+        pass
+    closer()
+
+
 def unpack(path: Path, codec: str, target: Path,
            keep: Callable[[str], bool] | None = None) -> int:
     """解包到 target，返回写出的普通文件数。
@@ -222,60 +262,56 @@ def unpack(path: Path, codec: str, target: Path,
     """
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
+    tar, closer = _reader(Path(path), codec)
     try:
-        tar, closer = _tar_reader(Path(path), codec)
-    except BadStore:
-        raise
-    except (tarfile.TarError, OSError, EOFError) as exc:
-        raise _corrupt(exc) from exc
+        return _drain(tar, target, keep)
+    finally:
+        _close(tar, closer)
+
+
+def _bad_member(member: tarfile.TarInfo, problems: list[str]) -> int:
+    """只读检查单个成员；结构不合法记入问题表并由调用方继续遍历。"""
+    try:
+        _check_member(member)
+    except BadIntegrity as exc:
+        problems.append(str(exc))
+        return 0
+    return 1 if member.isfile() else 0
+
+
+def _scan(tar: tarfile.TarFile, problems: list[str]) -> int:
+    """只读遍历归档并收集结构问题；读取中断同样记作问题。"""
     files = 0
     try:
         for member in tar:
-            _check_member(member)
-            if keep is not None and not keep(member.name):
-                continue
-            if member.isfile():
-                files += 1
-            tar.extract(member, path=target, filter="data")
+            files += _bad_member(member, problems)
     except (tarfile.TarError, OSError, EOFError) as exc:
-        raise _corrupt(exc) from exc
-    finally:
-        try:
-            tar.close()
-        except (tarfile.TarError, OSError, EOFError):
-            pass
-        closer()
+        problems.append(str(_corrupt(exc)))
     return files
+
+
+def _shut(tar: tarfile.TarFile, closer: Callable[[], None],
+          problems: list[str]) -> None:
+    """只读遍历的收尾：关闭与解码器错误都并入问题表。"""
+    try:
+        tar.close()
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        problems.append(str(_corrupt(exc)))
+    try:
+        closer()
+    except (BadIntegrity, OSError, subprocess.SubprocessError) as exc:
+        problems.append(str(exc))
 
 
 def inspect(path: Path, codec: str) -> tuple[int, list[str]]:
     """只读遍历归档，返回 (普通文件数, 结构问题列表)。"""
     try:
         tar, closer = _tar_reader(Path(path), codec)
-    except BadStore:
-        raise
     except (tarfile.TarError, OSError, EOFError) as exc:
         return 0, [str(_corrupt(exc))]
-    files = 0
     problems: list[str] = []
     try:
-        for member in tar:
-            try:
-                _check_member(member)
-            except BadIntegrity as exc:
-                problems.append(str(exc))
-                continue
-            if member.isfile():
-                files += 1
-    except (tarfile.TarError, OSError, EOFError) as exc:
-        problems.append(str(_corrupt(exc)))
+        files = _scan(tar, problems)
     finally:
-        try:
-            tar.close()
-        except (tarfile.TarError, OSError, EOFError) as exc:
-            problems.append(str(_corrupt(exc)))
-        try:
-            closer()
-        except (BadIntegrity, OSError, subprocess.SubprocessError) as exc:
-            problems.append(str(exc))
+        _shut(tar, closer, problems)
     return files, problems
