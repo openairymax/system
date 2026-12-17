@@ -266,14 +266,18 @@ class Engine:
         last = self.gap.get(key)
         return last is None or now - last >= STORM_GAP_NS
 
+    def _slot(self, rule: Rule, now: int) -> list[int]:
+        slot = self.ledger.get(rule.name)
+        if slot is None or now - slot[0] >= rule.window_ns:
+            slot = [now, 0]
+            self.ledger[rule.name] = slot
+        return slot
+
     def _rule_hit(self, event: AlertEvent, now: int) -> Rule | None:
         for rule in self.rules:
             if not rule.match(event):
                 continue
-            slot = self.ledger.get(rule.name)
-            if slot is None or now - slot[0] >= rule.window_ns:
-                slot = [now, 0]
-                self.ledger[rule.name] = slot
+            slot = self._slot(rule, now)
             if rule.max_emit == 0 or slot[1] >= rule.max_emit:
                 return rule
             slot[1] += 1
