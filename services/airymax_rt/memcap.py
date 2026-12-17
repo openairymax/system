@@ -348,6 +348,19 @@ def _merge(mem: Step | None, swap: Step) -> str:
     return OK
 
 
+def _mem_sw(
+    home: Path, item: Bound, plan: bool, head: int
+) -> tuple[Step, int | None, int | None]:
+    """先压低内存上限；成功时再给出含 swap 的合计目标与当前用量。"""
+    mem = _ceil(
+        home, V1_MEM, item.mem, _read(home / V1_MEM_USAGE), plan, head
+    )
+    if mem.state in (ABSENT, TIGHT):
+        return mem, None, None
+    landed = mem.have if mem.have is not None else mem.want
+    return mem, landed + item.swap, _read(home / V1_USAGE)
+
+
 def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
     """处理一个 slice：先压低内存上限，再设合计上限，超用时封顶。"""
     home = root / item.path
@@ -360,16 +373,12 @@ def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
             )
     head = item.total * HEADROOM_PCT // 100
     if file == V1_MEMSW:
-        mem = _ceil(
-            home, V1_MEM, item.mem, _read(home / V1_MEM_USAGE), plan, head
-        )
-        if mem.state in (ABSENT, TIGHT):
+        mem, want, usage = _mem_sw(home, item, plan, head)
+        if want is None:
             note = f"{mem.note}（{V1_MEM}）"
             return Step(
                 item.path, mem.want, mem.have, mem.usage, mem.state, note
             )
-        landed = mem.have if mem.have is not None else mem.want
-        want, usage = landed + item.swap, _read(home / V1_USAGE)
     else:
         mem = None
         want, usage = item.swap, None
