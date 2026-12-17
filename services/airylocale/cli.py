@@ -67,27 +67,29 @@ def cmd_show(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _one(row: matrix.Row, args: argparse.Namespace,
+         done: set[str]) -> str:
+    if _key(row.posix) in done and not args.force:
+        print(f"skip {row.posix}")
+        return "skip"
+    argv = _cmd(row, args.root)
+    if args.dry_run:
+        print(" ".join(argv))
+        return "ok"
+    return "ok" if tool.execute(argv) == 0 else "fail"
+
+
 def cmd_gen(args: argparse.Namespace) -> int:
     """按矩阵生成缺失的 locale。"""
     rows = _rows(args.matrix)
-    targets = _targets(args, rows)
     done = _have(args.root)
-    ok = skip = fail = 0
-    for row in targets:
-        if _key(row.posix) in done and not args.force:
-            skip += 1
-            print(f"skip {row.posix}")
-            continue
-        argv = _cmd(row, args.root)
-        if args.dry_run:
-            print(" ".join(argv))
-            ok += 1
-        elif tool.execute(argv) == 0:
-            ok += 1
-        else:
-            fail += 1
-    print(f"AIRYMAX-LOCALE-GEN ok={ok} skip={skip} fail={fail}")
-    return EXIT_OK if not fail else EXIT_RUN
+    counts = {"ok": 0, "skip": 0, "fail": 0}
+    for row in _targets(args, rows):
+        kind = _one(row, args, done)
+        counts[kind] += 1
+    print(f"AIRYMAX-LOCALE-GEN ok={counts['ok']} "
+          f"skip={counts['skip']} fail={counts['fail']}")
+    return EXIT_OK if not counts["fail"] else EXIT_RUN
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -98,6 +100,12 @@ def cmd_check(args: argparse.Namespace) -> int:
     return emit(PROG, bad, line, args.json, {"ok": not bad, "problems": bad})
 
 
+def _missing(rows: list[matrix.Row], root: str) -> list[str]:
+    done = _have(root)
+    return [f"{row.posix}: 未生成" for row in rows
+            if row.prio == "P0" and _key(row.posix) not in done]
+
+
 def _extra_bad(args: argparse.Namespace, rows: list[matrix.Row]) -> list[str]:
     """矩阵之外的判据：配置项归属与 P0 落地情况。"""
     if args.matrix_only:
@@ -105,9 +113,7 @@ def _extra_bad(args: argparse.Namespace, rows: list[matrix.Row]) -> list[str]:
     conf = Path(args.conf or CONF)
     bad = _conf_bad(conf, rows, args.conf is not None)
     if args.require_generated:
-        done = _have(args.root)
-        bad += [f"{row.posix}: 未生成" for row in rows
-                if row.prio == "P0" and _key(row.posix) not in done]
+        bad += _missing(rows, args.root)
     return bad
 
 
@@ -179,14 +185,24 @@ def _key(name: str) -> str:
     return name.lower().replace("-", "").replace(".", "")
 
 
+def _gen_names(base: Path) -> set[str]:
+    if not base.is_dir():
+        return set()
+    return {_key(entry.name) for entry in base.iterdir()}
+
+
+def _arch_names(root: str) -> set[str]:
+    found = tool.path() if root == ROOT else None
+    if not found:
+        return set()
+    return {_key(line) for line in tool.archive(found).splitlines()
+            if line.strip()}
+
+
 def _have(root: str) -> set[str]:
     """已生成的 locale 名集合（目录与 locale-archive 两种落点）。"""
-    base = Path(root) / LOCALE_DIR
-    names = {_key(entry.name) for entry in base.iterdir()} if base.is_dir() else set()
-    found = tool.path() if root == ROOT else None
-    if found:
-        names.update(_key(line) for line in tool.archive(found).splitlines()
-                     if line.strip())
+    names = _gen_names(Path(root) / LOCALE_DIR)
+    names.update(_arch_names(root))
     return names
 
 
@@ -197,15 +213,19 @@ def _wanted(args: argparse.Namespace, rows: list[matrix.Row]) -> list[str]:
     return [row.posix for row in rows if row.prio == "P0"]
 
 
-def _targets(args: argparse.Namespace, rows: list[matrix.Row]) -> list[matrix.Row]:
-    if args.all:
-        return rows
+def _lookup(rows: list[matrix.Row],
+            wanted: list[str]) -> list[matrix.Row]:
     known = {row.posix: row for row in rows}
-    wanted = _wanted(args, rows)
     unknown = [name for name in wanted if name not in known]
     if unknown:
         raise Fault(f"矩阵内没有: {' '.join(unknown)}", EXIT_POLICY)
     return [known[name] for name in wanted]
+
+
+def _targets(args: argparse.Namespace, rows: list[matrix.Row]) -> list[matrix.Row]:
+    if args.all:
+        return rows
+    return _lookup(rows, _wanted(args, rows))
 
 
 def _cmd(row: matrix.Row, root: str) -> list[str]:
