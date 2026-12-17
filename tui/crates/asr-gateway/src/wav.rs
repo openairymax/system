@@ -77,7 +77,7 @@ fn scan_chunks(raw: &[u8]) -> Result<Chunks<'_>, AsrError> {
 }
 
 /// 读取 `at` 处的一块：返回标识、正文与下一块起点。
-fn chunk<'a>(raw: &'a [u8], at: usize) -> Result<(&'a [u8], &'a [u8], usize), AsrError> {
+fn chunk(raw: &[u8], at: usize) -> Result<(&[u8], &[u8], usize), AsrError> {
     let size = u32::from_le_bytes([raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7]]);
     let size = usize::try_from(size).map_err(|_| AsrError::Field)?;
     let body = at + 8;
