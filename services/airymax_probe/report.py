@@ -87,17 +87,21 @@ class Report:
             return False
         return any(self._rising(item.name) for item in self.events)
 
+    def _window_miss(self) -> bool:
+        return any(item.state == UNAVAILABLE for item in self.samples)
+
+    def _weak(self) -> bool:
+        if self.readable < len(self.events) or not self.stats.facts:
+            return True
+        if self._window_miss():
+            return True
+        return self.mode == VERIFY and not self.witnessed
+
     @property
     def state(self) -> State:
         if self.readable == 0:
             return State.BLOCKED
-        if self.readable < len(self.events) or not self.stats.facts:
-            return State.PARTIAL
-        if any(item.state == UNAVAILABLE for item in self.samples):
-            return State.PARTIAL
-        if self.mode == VERIFY and not self.witnessed:
-            return State.PARTIAL
-        return State.OK
+        return State.PARTIAL if self._weak() else State.OK
 
     @property
     def hint(self) -> str:
