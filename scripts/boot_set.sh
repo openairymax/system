@@ -67,14 +67,20 @@ sysctl_cmd() {
     fi
 }
 
-enable_one() {
-    local unit="$1" mode="$2" state=
+boot_arm() {
+    local unit="$1" mode="$2"
 
     if [ -n "${root}" ] || [ "${start}" -eq 0 ] || [ "${mode}" = enable ]; then
         sysctl_cmd enable "${unit}" >/dev/null 2>&1 || :
     else
         sysctl_cmd enable --now --no-block "${unit}" >/dev/null 2>&1 || :
     fi
+}
+
+enable_one() {
+    local unit="$1" mode="$2" state=
+
+    boot_arm "${unit}" "${mode}"
     state=$(sysctl_cmd is-enabled "${unit}" 2>/dev/null || true)
     printf 'unit=%s state=%s\n' "${unit}" "${state:-absent}"
     [ -z "${state}" ] && return 0
