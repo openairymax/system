@@ -311,6 +311,26 @@ def _over(path: Path, name: str, want: int, usage: int,
                 "在用量已超目标，按现值加余量封顶")
 
 
+def _prep(
+    path: Path,
+    name: str,
+    want: int,
+    usage: int | None,
+    plan: bool,
+    head: int,
+) -> Step | None:
+    if not path.is_file():
+        return Step(name, want, None, usage, ABSENT, f"缺少 {name}")
+    have = _read(path)
+    if have == want:
+        return Step(name, want, have, usage, OK)
+    if usage is not None and usage > want:
+        return _over(path, name, want, usage, have, plan, head)
+    if not plan:
+        return Step(name, want, have, usage, DIFFERS)
+    return None
+
+
 def _ceil(
     home: Path,
     name: str,
@@ -321,15 +341,9 @@ def _ceil(
 ) -> Step:
     """把单个上限调到 want；已一致、超用、未落地各有一种结论。"""
     path = home / name
-    if not path.is_file():
-        return Step(name, want, None, usage, ABSENT, f"缺少 {name}")
-    have = _read(path)
-    if have == want:
-        return Step(name, want, have, usage, OK)
-    if usage is not None and usage > want:
-        return _over(path, name, want, usage, have, plan, head)
-    if not plan:
-        return Step(name, want, have, usage, DIFFERS)
+    early = _prep(path, name, want, usage, plan, head)
+    if early is not None:
+        return early
     if not _put(path, want):
         return Step(name, want, _read(path), usage, ABSENT, "写入未生效")
     return Step(name, want, _read(path), usage, APPLIED)
@@ -361,17 +375,26 @@ def _mem_sw(
     return mem, landed + item.swap, _read(home / V1_USAGE)
 
 
-def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
-    """处理一个 slice：先压低内存上限，再设合计上限，超用时封顶。"""
+def _home(root: Path, item: Bound) -> Path | None:
     home = root / item.path
     if not home.is_dir():
         try:
             home.mkdir(parents=True, exist_ok=True)
         except OSError:
-            return Step(
-                item.path, item.total, None, None, ABSENT, "目录不可创建"
-            )
+            return None
+    return home
+
+
+def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
+    """处理一个 slice：先压低内存上限，再设合计上限，超用时封顶。"""
+    home = _home(root, item)
+    if home is None:
+        return Step(
+            item.path, item.total, None, None, ABSENT, "目录不可创建"
+        )
     head = item.total * HEADROOM_PCT // 100
+    mem = None
+    want, usage = item.swap, None
     if file == V1_MEMSW:
         mem, want, usage = _mem_sw(home, item, plan, head)
         if want is None:
@@ -379,9 +402,6 @@ def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
             return Step(
                 item.path, mem.want, mem.have, mem.usage, mem.state, note
             )
-    else:
-        mem = None
-        want, usage = item.swap, None
     swap = _ceil(home, file, want, usage, plan, head)
     note = swap.note or (mem.note if mem is not None else "")
     return Step(item.path, swap.want, swap.have, swap.usage,
