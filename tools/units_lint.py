@@ -1424,11 +1424,23 @@ def _graph(parsed: dict[str, ConfigParser]) -> dict[str, set[str]]:
 
 
 def _cycle_bad(edges: dict[str, set[str]]) -> list[str]:
+    indeg = _indegrees(edges)
+    ready = [node for node, deg in indeg.items() if deg == 0]
+    seen = _drain(edges, indeg, ready)
+    if seen == len(edges):
+        return []
+    return ["unit dependency cycle detected in After graph"]
+
+
+def _indegrees(edges: dict[str, set[str]]) -> dict[str, int]:
     indeg = dict.fromkeys(edges, 0)
     for targets in edges.values():
         for target in targets:
             indeg[target] += 1
-    ready = [node for node, deg in indeg.items() if deg == 0]
+    return indeg
+
+
+def _drain(edges: dict[str, set[str]], indeg: dict[str, int], ready: list[str]) -> int:
     seen = 0
     while ready:
         node = ready.pop()
@@ -1437,9 +1449,7 @@ def _cycle_bad(edges: dict[str, set[str]]) -> list[str]:
             indeg[target] -= 1
             if indeg[target] == 0:
                 ready.append(target)
-    if seen == len(edges):
-        return []
-    return ["unit dependency cycle detected in After graph"]
+    return seen
 
 
 def _set_bad(
