@@ -45,6 +45,30 @@ def _prompt(stdscr, label: str) -> str:
     return raw.decode("utf-8", "replace").strip()
 
 
+_QUIT = (ord("q"), ord("Q"), 27)
+_RELOAD = (ord("r"), ord("R"), ord(" "))
+_FILTER = ord("/")
+
+
+def _hotkey(key: int) -> str:
+    text = chr(key) if 0 <= key < 128 else ""
+    if text in HOTKEY:
+        return HOTKEY[text].value
+    return ""
+
+
+def _kind(key: int, curses) -> str:
+    if key in (-1, curses.KEY_RESIZE):
+        return "reload"
+    if key in _QUIT:
+        return "quit"
+    if key in _RELOAD:
+        return "reload"
+    if key == _FILTER:
+        return "filter"
+    return "panel" if _hotkey(key) else "none"
+
+
 def _loop(stdscr, root, level, cfg, name: str, needle: str,
           interval: int) -> None:
     import curses
@@ -57,21 +81,18 @@ def _loop(stdscr, root, level, cfg, name: str, needle: str,
     while True:
         _draw(stdscr, snap, current, needle)
         key = stdscr.getch()
-        if key in (-1, curses.KEY_RESIZE):
-            snap = panel.build_snap(root, level, cfg)
-            continue
-        if key in (ord("q"), ord("Q"), 27):
+        act = _kind(key, curses)
+        if act == "quit":
             return
-        if key in (ord("r"), ord("R"), ord(" ")):
+        if act == "reload":
             snap = panel.build_snap(root, level, cfg)
             continue
-        if key == ord("/"):
+        if act == "filter":
             needle = _prompt(stdscr, "过滤")
             snap = panel.build_snap(root, level, cfg)
             continue
-        text = chr(key) if 0 <= key < 128 else ""
-        if text in HOTKEY:
-            current = HOTKEY[text].value
+        if act == "panel":
+            current = _hotkey(key)
 
 
 def run(root, level, cfg, once: bool = False, needle: str = "",
