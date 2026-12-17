@@ -67,6 +67,20 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _run(args: argparse.Namespace) -> int:
+    path, kind = _accept(args)
+    if args.ask and os.geteuid() != 0:
+        return elevate("airy-pkg", _reenter(args))
+    if kind == ".deb":
+        return _deb(path, args)
+    return _rpm(path, args)
+
+
+def _accept(args: argparse.Namespace) -> tuple[Path, str]:
+    """校验入口参数，返回文件路径与归一化后缀。
+
+    后缀与选项的互斥放在提权之前：参数本身不成立时不应先要求管理员
+    口令，否则用户输入完密码才被告知用法错误。
+    """
     path = Path(args.file)
     if not path.is_file():
         raise Fault(f"不是可读文件: {path}")
@@ -76,11 +90,7 @@ def _run(args: argparse.Namespace) -> int:
                     EXIT_USAGE)
     if kind == ".rpm" and args.ignore_scripts:
         raise Fault("--ignore-scripts 只对 .deb 有意义", EXIT_USAGE)
-    if args.ask and os.geteuid() != 0:
-        return elevate("airy-pkg", _reenter(args))
-    if kind == ".deb":
-        return _deb(path, args)
-    return _rpm(path, args)
+    return path, kind
 
 
 def _reenter(args: argparse.Namespace) -> list[str]:
