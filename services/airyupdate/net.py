@@ -92,6 +92,32 @@ def _read(resp, limit: int) -> bytes:
     return raw
 
 
+def _fetch(url: str, timeout: float, limit: int) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            _check(resp.geturl())
+            return _read(resp, limit)
+    except Fetch:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise NoFeed(f"feed: not published yet (HTTP 404): {url}") from exc
+        raise Fetch(f"feed: {exc}") from exc
+    except ValueError as exc:
+        raise Fetch(f"feed: {exc}") from exc
+    except OSError as exc:
+        # URLError 是 OSError 的子类，且已被 HTTPError 分支先行截获；这里
+        # 同时接住连接期与读取期的链路异常。
+        raise _fault(exc) from exc
+
+
+def _manifest(raw: bytes) -> Manifest:
+    try:
+        return load_manifest(raw)
+    except Untrusted as exc:
+        raise Fetch(f"feed.{exc.field or 'body'}: {exc}") from exc
+
+
 def fetch_manifest(url: str = FEED_URL, timeout: float = TIMEOUT,
                    limit: int = MAX_BYTES) -> Manifest:
     """取回并校验发行通道清单。
@@ -110,23 +136,4 @@ def fetch_manifest(url: str = FEED_URL, timeout: float = TIMEOUT,
         Fetch: 地址越界、其它网络失败、响应过大或清单不可信。
     """
     _check(url)
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            _check(resp.geturl())
-            raw = _read(resp, limit)
-    except Fetch:
-        raise
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise NoFeed(f"feed: not published yet (HTTP 404): {url}") from exc
-        raise Fetch(f"feed: {exc}") from exc
-    except ValueError as exc:
-        raise Fetch(f"feed: {exc}") from exc
-    except OSError as exc:
-        # URLError 是 OSError 的子类，且已被 HTTPError 分支先行截获；这里
-        # 同时接住连接期与读取期的链路异常。
-        raise _fault(exc) from exc
-    try:
-        return load_manifest(raw)
-    except Untrusted as exc:
-        raise Fetch(f"feed.{exc.field or 'body'}: {exc}") from exc
+    return _manifest(_fetch(url, timeout, limit))
