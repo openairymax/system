@@ -30,7 +30,7 @@ use crate::display::{notify_ready, Display};
 use crate::exec_link::{self, ExecAsk, ExecLink, ExecReply};
 use crate::frame::{App, FRAME_MS, MAX_BATCH, SLOW_MS};
 use crate::input::{
-    Api, Ime, InputSource, Keys, Refusal, VoiceAsk, VoiceReply, VoiceSource, ASR_SOCKET,
+    Api, Ime, InputSource, Keys, Refusal, VoiceAsk, VoiceReply, VoiceSource, VoiceState, ASR_SOCKET,
 };
 use crate::status::{self, Face};
 
@@ -102,20 +102,33 @@ fn spawn_voice() -> (Sender<VoiceAsk>, Receiver<VoiceReply>) {
 
 /// 一条采集请求的应答；`stop` 带回识别结果，其余只带降级词。
 fn voice_step(voice: &mut VoiceSource, ask: VoiceAsk) -> VoiceReply {
-    let state = match ask {
-        VoiceAsk::Probe => return VoiceReply::new(ask, voice.probe().word(), None),
-        VoiceAsk::Start => voice.start().err(),
-        VoiceAsk::Cancel => voice.cancel().err(),
-        VoiceAsk::Stop => {
-            return match voice.stop() {
-                Ok(item) => VoiceReply::new(ask, voice.status(), Some(item)),
-                Err(state) => VoiceReply::new(ask, state.word(), None),
-            };
+    match ask {
+        VoiceAsk::Probe => VoiceReply::new(ask, voice.probe().word(), None),
+        VoiceAsk::Start => {
+            let state = voice.start().err();
+            voice_reply(voice, ask, state)
         }
-    };
+        VoiceAsk::Cancel => {
+            let state = voice.cancel().err();
+            voice_reply(voice, ask, state)
+        }
+        VoiceAsk::Stop => voice_stop(voice, ask),
+    }
+}
+
+/// 开始或取消请求的应答：成功取当前状态，失败取降级词。
+fn voice_reply(voice: &mut VoiceSource, ask: VoiceAsk, state: Option<VoiceState>) -> VoiceReply {
     match state {
         Some(state) => VoiceReply::new(ask, state.word(), None),
         None => VoiceReply::new(ask, voice.status(), None),
+    }
+}
+
+/// 结束采集请求的应答：识别结果随成功应答带回，失败只带降级词。
+fn voice_stop(voice: &mut VoiceSource, ask: VoiceAsk) -> VoiceReply {
+    match voice.stop() {
+        Ok(item) => VoiceReply::new(ask, voice.status(), Some(item)),
+        Err(state) => VoiceReply::new(ask, state.word(), None),
     }
 }
 
