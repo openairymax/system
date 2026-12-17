@@ -208,14 +208,21 @@ class Survey:
                 - self.platform_n)
 
     @property
+    def _logs_over(self) -> bool:
+        if self.owned_n or self.unknown_n:
+            return True
+        if (self.platform_n > self.budget.platform
+                or self.base_n > self.budget.base):
+            return True
+        return False
+
+    @property
     def logs_state(self) -> str:
         if not self.logs_read:
             return STATE_UNKNOWN
         if not self.budget.read:
             return STATE_ERRORS
-        if (self.owned_n or self.unknown_n
-                or self.platform_n > self.budget.platform
-                or self.base_n > self.budget.base):
+        if self._logs_over:
             return STATE_ERRORS
         return STATE_OK
 
@@ -363,7 +370,7 @@ def _kernel(rec: dict[str, object], ident: str) -> bool:
     return rec.get("_TRANSPORT") == "kernel" or ident == "kernel"
 
 
-def _json(body: str) -> Err | None:
+def _env(body: str) -> tuple[dict[str, object], str, str] | None:
     try:
         rec = json.loads(body)
     except ValueError:
@@ -374,6 +381,14 @@ def _json(body: str) -> Err | None:
     if not text:
         return None
     ident = str(rec.get("SYSLOG_IDENTIFIER") or "")
+    return rec, text, ident
+
+
+def _json(body: str) -> Err | None:
+    got = _env(body)
+    if got is None:
+        return None
+    rec, text, ident = got
     raw = _unit(rec, ident)
     owned = _own(raw, ident) or bool(_CRASH.search(text))
     return Err(text, _canon(raw), owned,
