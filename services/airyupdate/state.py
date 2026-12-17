@@ -143,21 +143,28 @@ def _failure(value: object) -> Failure | None:
     return Failure(reason, stamp)
 
 
+def _shape(data: object) -> dict:
+    if not isinstance(data, dict) or set(data) != _KEYS:
+        raise Corrupt("state: unexpected shape")
+    if data["schema_version"] != SCHEMA_VERSION:
+        raise Corrupt("state.schema_version: unsupported")
+    return data
+
+
+def _notified(value: object) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise Corrupt("notified: malformed")
+    return value
+
+
 def _decode(raw: str) -> State:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise Corrupt(f"not JSON: {exc.msg}") from exc
-    if not isinstance(data, dict) or set(data) != _KEYS:
-        raise Corrupt("state: unexpected shape")
-    if data["schema_version"] != SCHEMA_VERSION:
-        raise Corrupt("state.schema_version: unsupported")
-    ok = _finding(data["last_ok"])
-    err = _failure(data["last_error"])
-    notified = data["notified"]
-    if notified is not None and not isinstance(notified, str):
-        raise Corrupt("notified: malformed")
-    return State(ok, err, notified)
+    row = _shape(data)
+    return State(_finding(row["last_ok"]), _failure(row["last_error"]),
+                 _notified(row["notified"]))
 
 
 def _encode(state: State) -> str:
