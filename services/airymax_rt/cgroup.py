@@ -221,6 +221,23 @@ def subgroups(layout: Layout, name: str, depth: int = 1) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _payload(layout: Layout, budget: int, period: int) -> str:
+    if layout.kind is Kind.V2:
+        return f"{budget} {period}"
+    return f"{budget}"
+
+
+def _put(layout: Layout, name: str, budget: int, period: int) -> bool:
+    path = target(layout, name)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        (path / layout.file).write_text(
+            _payload(layout, budget, period) + "\n", encoding="ascii")
+    except OSError:
+        return False
+    return True
+
+
 def write(layout: Layout, name: str, budget: int, period: int) -> bool:
     """写入一个 slice 的预算，并以回读结果作为成功判据。
 
@@ -232,14 +249,7 @@ def write(layout: Layout, name: str, budget: int, period: int) -> bool:
         return False
     if layout.kind is Kind.V2 and not _expose(layout):
         return False
-    path = target(layout, name)
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-        payload = f"{budget}"
-        if layout.kind is Kind.V2:
-            payload = f"{budget} {period}"
-        (path / layout.file).write_text(payload + "\n", encoding="ascii")
-    except OSError:
+    if not _put(layout, name, budget, period):
         return False
     return read(layout, name) == budget
 
