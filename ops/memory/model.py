@@ -228,16 +228,20 @@ def parse_level(value: Any) -> Level:
     return Level(text)
 
 
-def parse_items(value: Any) -> List[str]:
+def _raw_items(value: Any) -> List[str]:
     if isinstance(value, (list, tuple)):
-        raw = [str(part) for part in value]
-    else:
-        raw = str(value or "").split(",")
+        return [str(part) for part in value]
+    return str(value or "").split(",")
+
+
+def parse_items(value: Any) -> List[str]:
     out: List[str] = []
-    for part in raw:
-        text = check_item(part.strip()) if part.strip() else ""
-        if text and text not in out:
-            out.append(text)
+    for part in _raw_items(value):
+        text = part.strip()
+        if text:
+            text = check_item(text)
+            if text not in out:
+                out.append(text)
     need(bool(out), "至少需要一个记忆项 ID", BadInput)
     return out
 
