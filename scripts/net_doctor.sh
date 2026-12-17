@@ -203,18 +203,27 @@ rf_scan() {
     done
 }
 
-scan_one() {
+scan_iw() {
     local out
+    out=$(iw dev "${1}" scan 2>"${TMP}/scan.err") || out=
+    SCAN_CNT=$(printf '%s\n' "${out}" | grep -c '^BSS' || :)
+    SCAN_ERR=$(head -1 "${TMP}/scan.err" | tr -s ' \t' '_') || :
+    SCAN_ERR=${SCAN_ERR:-none}
+}
+
+scan_nm() {
+    local out
+    out=$(nmcli -t -f SSID device wifi list 2>/dev/null) || out=
+    SCAN_CNT=$(printf '%s\n' "${out}" | sed '/^$/d' | sort -u | wc -l)
+}
+
+scan_one() {
     SCAN_CNT=0
     SCAN_ERR=none
     if command -v iw >/dev/null 2>&1 && [ -n "${TMP}" ]; then
-        out=$(iw dev "${1}" scan 2>"${TMP}/scan.err") || out=
-        SCAN_CNT=$(printf '%s\n' "${out}" | grep -c '^BSS' || :)
-        SCAN_ERR=$(head -1 "${TMP}/scan.err" | tr -s ' \t' '_') || :
-        SCAN_ERR=${SCAN_ERR:-none}
+        scan_iw "${1}"
     elif nm_run; then
-        out=$(nmcli -t -f SSID device wifi list 2>/dev/null) || out=
-        SCAN_CNT=$(printf '%s\n' "${out}" | sed '/^$/d' | sort -u | wc -l)
+        scan_nm
     else
         SCAN_ERR=no-tool
     fi
@@ -452,10 +461,36 @@ rank_dev() {
     HINT="carrier=-,soft=${RF_SOFT},hard=${RF_HARD}"
 }
 
+link_ok() {
+    local a
+    a=$(ip4 "${1}")
+    if [ "${a}" = - ]; then
+        return 1
+    fi
+    focus "${1}"
+    STATE_NAME=ok
+    HINT="addr=${a}"
+}
+
+claim_ssid() {
+    ssid_rdy "${1}" || return 1
+    if [ -z "${SSID_DEV}" ]; then
+        SSID_DEV=${1}
+        SSID_CNT=${SCAN_CNT}
+        SSID_ERR=${SCAN_ERR}
+    fi
+}
+
+wireless_try() {
+    if claim_ssid "${1}"; then
+        return 0
+    fi
+    CAR_DEV=${CAR_DEV:-${1}}
+}
+
 judge() {
     local -a devs=()
-    local d c a car_dev='' ssid_dev='' dhcp_dev=''
-    local ssid_cnt=0 ssid_err=none
+    local d c
 
     rf_scan
     mapfile -t devs < <(list_devs)
@@ -463,38 +498,31 @@ judge() {
         no_dev
         return 0
     fi
+    CAR_DEV=''
+    SSID_DEV=''
+    SSID_CNT=0
+    SSID_ERR=none
+    DHCP_DEV=''
 
     # 一台台归类，边归边认领候选。拿到地址即出结论，不再看后面的设备：
     # 现场要的是「哪台能用」，不是全部设备的明细。
     for d in "${devs[@]}"; do
         c=$(car "${d}")
-        if [ "${c}" = 1 ]; then
-            a=$(ip4 "${d}")
-            if [ "${a}" != - ]; then
-                focus "${d}"
-                STATE_NAME=ok
-                HINT="addr=${a}"
-                return 0
-            fi
-            dhcp_dev=${dhcp_dev:-${d}}
+        if [ "${c}" != 1 ]; then
+            wireless_try "${d}"
             continue
         fi
-        if ssid_rdy "${d}"; then
-            if [ -z "${ssid_dev}" ]; then
-                ssid_dev=${d}
-                ssid_cnt=${SCAN_CNT}
-                ssid_err=${SCAN_ERR}
-            fi
-            continue
+        if link_ok "${d}"; then
+            return 0
         fi
-        car_dev=${car_dev:-${d}}
+        DHCP_DEV=${DHCP_DEV:-${d}}
     done
 
     if fw_pass "${devs[@]}"; then
         return 0
     fi
-    rank_dev "${car_dev}" "${ssid_dev}" "${ssid_cnt}" "${ssid_err}" \
-        "${dhcp_dev}"
+    rank_dev "${CAR_DEV}" "${SSID_DEV}" "${SSID_CNT}" "${SSID_ERR}" \
+        "${DHCP_DEV}"
 }
 
 emit() {
