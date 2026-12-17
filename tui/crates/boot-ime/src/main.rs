@@ -80,6 +80,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let dict = load(&options.dict);
+    serve(&options, dict)
+}
+
+/// 绑定套接字、宣告词典状态并进入服务循环；失败按阶段打点返回非零。
+fn serve(options: &Options, dict: Dictionary) -> ExitCode {
     let daemon = match Daemon::at(&options.socket) {
         Ok(daemon) => daemon,
         Err(error) => {
