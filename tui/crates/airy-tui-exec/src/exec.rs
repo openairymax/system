@@ -354,15 +354,24 @@ fn wait_child(child: &mut Child, budget: Duration) -> End {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return End::Code(status.code()),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return End::TimedOut;
+            Ok(None) => {
+                if let Some(end) = wait_step(child, deadline) {
+                    return end;
+                }
             }
-            Ok(None) => thread::sleep(POLL),
             Err(_) => return End::Lost,
         }
     }
+}
+
+fn wait_step(child: &mut Child, deadline: Instant) -> Option<End> {
+    if Instant::now() >= deadline {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Some(End::TimedOut);
+    }
+    thread::sleep(POLL);
+    None
 }
 
 #[cfg(test)]

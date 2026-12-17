@@ -44,16 +44,20 @@ const PROBE_LINGER_MS: u64 = 25;
 /// 可读写，同组客户端（`amuser`）连接即 `EACCES`。属组由单元的 `Group=`
 /// 决定，因此这里只放行属组，不放开其他用户。
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    let listener = match UnixListener::bind(path) {
-        Ok(listener) => listener,
-        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-            reclaim(path)?;
-            UnixListener::bind(path)?
-        }
-        Err(error) => return Err(error),
-    };
+    let listener = bind_or_reclaim(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
     Ok(listener)
+}
+
+fn bind_or_reclaim(path: &Path) -> io::Result<UnixListener> {
+    match UnixListener::bind(path) {
+        Ok(listener) => Ok(listener),
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            reclaim(path)?;
+            UnixListener::bind(path)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// 回收上次异常退出留下的套接字。
@@ -87,12 +91,18 @@ fn reclaim(path: &Path) -> io::Result<()> {
 fn probe(path: &Path) -> io::Result<bool> {
     match UnixStream::connect(path) {
         Ok(_) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+        Err(error) => probe_err(path, error),
+    }
+}
+
+fn probe_err(path: &Path, error: io::Error) -> io::Result<bool> {
+    match error.kind() {
+        io::ErrorKind::ConnectionRefused => {
             clear(path)?;
             Ok(true)
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
+        io::ErrorKind::NotFound => Ok(true),
+        _ => Err(error),
     }
 }
 
