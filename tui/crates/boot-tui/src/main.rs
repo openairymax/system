@@ -21,7 +21,8 @@
 use std::process::ExitCode;
 
 use boot_tui::display::Display;
-use boot_tui::input::{Keys, Refusal};
+use boot_tui::frame::App;
+use boot_tui::input::{Api, Keys, Refusal};
 use boot_tui::recover::{self, Exit};
 use boot_tui::runtime::{self, Wires};
 use boot_tui::session_store::{Record, State, Store};
@@ -60,18 +61,40 @@ fn run() -> Result<(), Refusal> {
     let wires = Wires::spawn();
     wires.attach(&mut app);
     let mut api = runtime::open_api(&mut app);
-    while !app.done() {
+    let mut stage = Stage {
+        app: &mut app,
+        keys: &mut keys,
+        api: &mut api,
+        display: &mut display,
+        wires: &wires,
+    };
+    drive(&store, &stop, &mut stage)?;
+    save(&store, State::Done, "quit");
+    Ok(())
+}
+
+/// 帧循环要驱动的界面资源；借用集中在一次调用期间。
+struct Stage<'a> {
+    app: &'a mut App,
+    keys: &'a mut Keys,
+    api: &'a mut Option<Api>,
+    display: &'a mut Display,
+    wires: &'a Wires,
+}
+
+/// 按帧推进直到用户退出；收到停止信号先记结局再返回。
+fn drive(store: &Store, stop: &recover::Stop, stage: &mut Stage<'_>) -> Result<(), Refusal> {
+    while !stage.app.done() {
         if let Some(sig) = stop.taken() {
             save(
-                &store,
+                store,
                 State::Fallback,
                 &format!("signal {}", recover::name(sig)),
             );
             return Ok(());
         }
-        runtime::frame(&mut app, &mut keys, &mut api, &mut display, &wires)?;
+        runtime::frame(stage.app, stage.keys, stage.api, stage.display, stage.wires)?;
     }
-    save(&store, State::Done, "quit");
     Ok(())
 }
 
