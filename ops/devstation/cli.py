@@ -221,21 +221,7 @@ def main(argv=None) -> int:
     """解析参数并分派；可预期失败映射为 2/3/4。"""
     args = parser.build().parse_args(argv)
     try:
-        _reject(args)
-        cfg = config.load(args.conf)
-        if cfg["devstation.web_enabled"]:
-            raise BadUnsupported(
-                "Web UI 属 v1.1.0；devstation.web_enabled=true 已显式拒绝"
-            )
-        level = args.level or cfg["devstation.permission_level"]
-        rank_of(level)
-        _logdir(args)
-        base = Path(str(args.root or "/"))
-        ctx = Ctx(base=base, cfg=cfg, level=level, args=args)
-        if args.command is None:
-            return tui.run(base, level, cfg, once=args.once)
-        handler = HANDLERS.get(args.command, cmd_panel)
-        return int(handler(ctx) or 0)
+        return _dispatch(args)
     except BadStation as exc:
         print("%s: %s" % (CLI, exc), file=sys.stderr)
         return int(getattr(exc, "code", 3))
@@ -245,6 +231,29 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         print("%s: 已中断" % CLI, file=sys.stderr)
         return 130
+
+
+def _dispatch(args) -> int:
+    _reject(args)
+    cfg = _load(args)
+    level = args.level or cfg["devstation.permission_level"]
+    rank_of(level)
+    _logdir(args)
+    base = Path(str(args.root or "/"))
+    ctx = Ctx(base=base, cfg=cfg, level=level, args=args)
+    if args.command is None:
+        return tui.run(base, level, cfg, once=args.once)
+    handler = HANDLERS.get(args.command, cmd_panel)
+    return int(handler(ctx) or 0)
+
+
+def _load(args):
+    cfg = config.load(args.conf)
+    if cfg["devstation.web_enabled"]:
+        raise BadUnsupported(
+            "Web UI 属 v1.1.0；devstation.web_enabled=true 已显式拒绝"
+        )
+    return cfg
 
 
 if __name__ == "__main__":
