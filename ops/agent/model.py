@@ -43,6 +43,29 @@ class BadAgent(ValueError):
     """Agent 运维可预期的失败基类。"""
 
 
+def _need_pid(value: Any) -> None:
+    need(value is None or (isinstance(value, int) and value > 0),
+         "pid 必须是正整数或 null", BadInput)
+
+
+def _need_int(value: Any, msg: str) -> None:
+    need(value is None or (isinstance(value, int) and value >= 0),
+         msg, BadInput)
+
+
+def _need_num(value: Any, msg: str) -> None:
+    need(value is None or (isinstance(value, (int, float)) and value >= 0),
+         msg, BadInput)
+
+
+def _map(doc: Mapping[str, Any], key: str) -> dict[str, Any]:
+    return dict(doc.get(key) or {})
+
+
+def _seq(doc: Mapping[str, Any], key: str) -> list[Any]:
+    return list(doc.get(key) or [])
+
+
 class BadInput(BadAgent):
     """调用方参数不合法，出口码 2。"""
 
@@ -219,16 +242,9 @@ class Agent:
         need_sched(self.sched)
         need_mem(self.memory)
         _need_token(self.token)
-        need(self.pid is None or (isinstance(self.pid, int) and self.pid > 0),
-             "pid 必须是正整数或 null", BadInput)
-        need(self.heartbeat_timeouts is None
-             or (isinstance(self.heartbeat_timeouts, int)
-                 and self.heartbeat_timeouts >= 0),
-             "heartbeat_timeouts 必须是非负整数或 null", BadInput)
-        need(self.ipc_p99_ms is None
-             or (isinstance(self.ipc_p99_ms, (int, float))
-                 and self.ipc_p99_ms >= 0),
-             "ipc_p99_ms 必须是非负数或 null", BadInput)
+        _need_pid(self.pid)
+        _need_int(self.heartbeat_timeouts, "heartbeat_timeouts 必须是非负整数或 null")
+        _need_num(self.ipc_p99_ms, "ipc_p99_ms 必须是非负数或 null")
 
     def switch(self, target: State, action: str, stamp: int = 0) -> None:
         target = State(target)
@@ -298,15 +314,15 @@ class Agent:
                 state=State(doc.get("state")),
                 created_at=parse_iso(doc.get("created_at")),
                 updated_at=parse_iso(doc.get("updated_at")),
-                token=dict(doc.get("token") or {}),
-                memory=dict(doc.get("memory") or {}),
-                sched=dict(doc.get("sched") or {}),
-                capabilities=list(doc.get("capabilities") or []),
+                token=_map(doc, "token"),
+                memory=_map(doc, "memory"),
+                sched=_map(doc, "sched"),
+                capabilities=_seq(doc, "capabilities"),
                 auto_tune=bool(doc.get("auto_tune")),
                 pid=doc.get("pid"),
                 heartbeat_timeouts=doc.get("heartbeat_timeouts"),
                 ipc_p99_ms=doc.get("ipc_p99_ms"),
-                transitions=list(doc.get("transitions") or []),
+                transitions=_seq(doc, "transitions"),
             )
         except (TypeError, KeyError) as exc:
             raise BadStore(f"meta.json 字段缺失: {exc}") from exc

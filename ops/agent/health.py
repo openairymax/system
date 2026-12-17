@@ -144,15 +144,19 @@ def grade_of(score: int) -> str:
     return "DEAD"
 
 
+def _known(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in rows if row["known"]]
+
+
 def _weigh(rows: list[dict[str, Any]]) -> tuple[int | None, float, str]:
     """按已知因子重新归一求分；覆盖不足或全部缺失时不冒充健康。"""
     total = sum(WEIGHTS.values())
-    known = sum(row["weight"] for row in rows if row["known"])
+    active = _known(rows)
+    known = sum(row["weight"] for row in active)
     coverage = known * 100.0 / total
     if not known:
         return None, coverage, "UNKNOWN"
-    raw = sum(row["weight"] * row["score"]
-              for row in rows if row["known"]) / known
+    raw = sum(row["weight"] * row["score"] for row in active) / known
     score = int(round(raw))
     grade = grade_of(score) if coverage >= MIN_COVER else "UNKNOWN"
     return score, coverage, grade
