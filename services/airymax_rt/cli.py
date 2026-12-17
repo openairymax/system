@@ -475,10 +475,7 @@ def _memcode(found: memcap.Report) -> int:
     return 0
 
 
-def _show_defaults(found: defaults.Defaults, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(found.dump(), ensure_ascii=False))
-        return
+def _show_text(found: defaults.Defaults) -> None:
     kind = found.kind.value if found.kind else "-"
     print(
         f"{MARK} verdict={found.verdict} kind={kind}"
@@ -495,6 +492,13 @@ def _show_defaults(found: defaults.Defaults, as_json: bool) -> None:
     if found.blocked:
         print("blocked " + " ".join(found.blocked))
     print(f"advice {defaults.advice(found.verdict)}")
+
+
+def _show_defaults(found: defaults.Defaults, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(found.dump(), ensure_ascii=False))
+        return
+    _show_text(found)
 
 
 def _us(value: int | None) -> str:
@@ -515,15 +519,20 @@ def _who(root: bool) -> str:
     return "root" if root else "user"
 
 
+def _flags(steps: tuple[defaults.Seed, ...]) -> tuple[bool, bool]:
+    done = (defaults.SEEDED, defaults.KEPT)
+    marks = [item.state in done for item in steps]
+    return all(marks), any(marks)
+
+
 def _seedcode(steps: tuple[defaults.Seed, ...]) -> int:
     """空步长为无事可做；只要有一组落地即部分落地。"""
     if not steps:
         return 0
-    done = (defaults.SEEDED, defaults.KEPT)
-    states = [item.state for item in steps]
-    if all(state in done for state in states):
+    all_done, any_done = _flags(steps)
+    if all_done:
         return 0
-    if any(state in done for state in states):
+    if any_done:
         return EXIT_PARTIAL
     return EXIT_FAIL
 
