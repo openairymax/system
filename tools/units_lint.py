@@ -2216,6 +2216,12 @@ def check_dir(path: Path) -> list[str]:
     files = sorted(item for item in path.iterdir() if item.is_file())
     errs = _tree_bad(path, {item.name for item in files})
     units = [item for item in files if item.name in UNITS]
+    errs.extend(_unit_checks(path, files, units))
+    return errs
+
+
+def _unit_checks(path: Path, files: list[Path], units: list[Path]) -> list[str]:
+    errs: list[str] = []
     for item in files:
         if item.name in TMPFILES:
             errs.extend(_tmpfiles_bad(item, TMPFILES[item.name]))
@@ -2225,7 +2231,12 @@ def check_dir(path: Path) -> list[str]:
     rows = ui_rows(script)
     errs.extend(_ui_table_bad(script))
     errs.extend(_unit_bad(units, parsed, rows))
-    errs.extend(check_script())
+    errs.extend(_script_checks())
+    return errs
+
+
+def _script_checks() -> list[str]:
+    errs = check_script()
     errs.extend(check_firstboot())
     for extra in (
         BOOT_MOUNT_SCRIPT,
