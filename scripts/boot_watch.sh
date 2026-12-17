@@ -110,6 +110,9 @@ readonly SELF=airy-boot-watch
 IDLE=0
 CHURN=0
 HELD=''
+STEP=0
+PREV=''
+PREVC=''
 BW_UNIT=''
 BW_CAP=''
 
@@ -258,7 +261,7 @@ verdict() {
     return 2
 }
 
-# 0 窗口结束时目标仍未达成；1 目标已达成。
+# 一轮观测：目标已达成返回 1；其余更新 CHURN 与停滞计数后返回 0。
 # 作业表的变化只记进 CHURN，不再作为「健康」的判据：反复重启的单元同样
 # 让作业表每轮不同，按变化提前收工等于对最需要证据的那类卡点失明。
 # 作业表为空同样算没在推进：目标未达成却没有任何作业，说明 systemd 已停
@@ -268,31 +271,43 @@ verdict() {
 # 没变即卡死」会在合法等待进行中判负。每轮先问 bwait，有界启动挂着就只
 # 记一行 WAIT 并等下一轮；界到期后 systemd 收尾该单元，下一轮自然回到
 # 停滞判定。MAX 只封住观测者自身的时长，不改变 WIN 这个判定阈值。
+round() {
+    local tgt="$1" cur c
+
+    is_done "${tgt}" && return 1
+    cur="$(pend)"
+    if bwait "${cur}"; then
+        wait_row
+        sleep "${POLL}"
+        return 0
+    fi
+    c="$(jcur)"
+    if [ "${STEP}" -gt 0 ] && [ "${cur}" != "${PREV}" ]; then
+        CHURN=1
+    fi
+    if moved "${cur}" "${c}" "${PREV}" "${PREVC}"; then
+        STEP=0
+    fi
+    PREV="${cur}"
+    PREVC="${c}"
+    sleep "${POLL}"
+    STEP=$((STEP + POLL))
+    return 0
+}
+
+# 0 窗口结束时目标仍未达成；1 目标已达成。
+# 窗口走满才是停滞（0）。走到 MAX 仍在推进的启动只是慢，不能按卡死
+# 判负——aarch64 TCG 的图形目标 407 秒才达成，而它在 333→373 秒之间
+# 的作业表逐字不变。慢启动单独报一行，判定权交给开机腿自己的等待上限。
 watch() {
-    local tgt="$1" last='' lastc='' cur c step=0 hard
+    local tgt="$1" hard
 
     hard=$(( $(now) + MAX ))
-    while [ "${step}" -lt "${WIN}" ] && [ "$(now)" -lt "${hard}" ]; do
-        is_done "${tgt}" && return 1
-        cur="$(pend)"
-        if bwait "${cur}"; then
-            wait_row
-            sleep "${POLL}"
-            continue
-        fi
-        c="$(jcur)"
-        [ "${step}" -gt 0 ] && [ "${cur}" != "${last}" ] && CHURN=1
-        moved "${cur}" "${c}" "${last}" "${lastc}" && step=0
-        last="${cur}"
-        lastc="${c}"
-        sleep "${POLL}"
-        step=$((step + POLL))
+    while [ "${STEP}" -lt "${WIN}" ] && [ "$(now)" -lt "${hard}" ]; do
+        round "${tgt}" || return 1
     done
-    IDLE="${step}"
-    # 窗口走满才是停滞（0）。走到 MAX 仍在推进的启动只是慢，不能按卡死
-    # 判负——aarch64 TCG 的图形目标 407 秒才达成，而它在 333→373 秒之间
-    # 的作业表逐字不变。慢启动单独报一行，判定权交给开机腿自己的等待上限。
-    verdict "${tgt}" "${step}"
+    IDLE="${STEP}"
+    verdict "${tgt}" "${STEP}"
 }
 
 rep_tgt() {
@@ -521,21 +536,26 @@ unveil() {
     plymouth --hide-splash >/dev/null 2>&1 || :
 }
 
+# 观测结果到卡点原因的映射：空串表示健康（目标达成且会话面在跑）。
+reason_of() {
+    local tgt="$1" rc="$2"
+
+    if [ "${rc}" -eq 2 ]; then
+        printf cap
+    elif [ "${rc}" -ne 1 ]; then
+        printf unreached
+    elif [ "${tgt}" = graphical.target ] && ! dm_live; then
+        printf nodm
+    fi
+}
+
 main() {
     local tgt first reason rc=0
 
     tgt="$(def_tgt)"
-    watch "${tgt}" || rc=$?
-    if [ "${rc}" -eq 1 ]; then
-        if [ "${tgt}" != graphical.target ] || dm_live; then
-            return 0
-        fi
-        reason=nodm
-    elif [ "${rc}" -eq 2 ]; then
-        reason=cap
-    else
-        reason=unreached
-    fi
+    watch "${tgt}" && rc=0 || rc=$?
+    reason="$(reason_of "${tgt}" "${rc}")"
+    [ -n "${reason}" ] || return 0
     unveil
     first="$(pend | awk 'NR == 1 { print $2 }')"
     if [ "${rc}" -eq 2 ]; then
