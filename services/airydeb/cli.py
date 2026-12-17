@@ -76,12 +76,20 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _ask(args: argparse.Namespace) -> list[str] | None:
+    if args.cmd != "install" or not args.ask:
+        return None
+    if args.dry_run:
+        raise Fault("--ask 与 --dry-run 不能同时使用", EXIT_USAGE)
+    if os.geteuid() != 0:
+        return _reenter(args)
+    return None
+
+
 def _run(args: argparse.Namespace) -> int:
-    if args.cmd == "install" and args.ask:
-        if args.dry_run:
-            raise Fault("--ask 与 --dry-run 不能同时使用", EXIT_USAGE)
-        if os.geteuid() != 0:
-            return interact.elevate("airy-deb", _reenter(args))
+    argv = _ask(args)
+    if argv is not None:
+        return interact.elevate("airy-deb", argv)
     deb = archive.open_deb(Path(args.file))
     fields = control.parse(archive.control_text(deb))
     if args.cmd == "info":

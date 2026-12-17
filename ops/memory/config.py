@@ -98,15 +98,20 @@ def _validate(values: Dict[str, Any]) -> None:
          BadConfig)
 
 
+def _read(target: Path, values: Dict[str, Any]) -> None:
+    if not target.is_file():
+        return
+    rows = target.read_text(encoding="utf-8").splitlines()
+    for number, raw in enumerate(rows, 1):
+        line = raw.strip()
+        if line and line[0] not in "#;":
+            key, text = _pair(line, f"{target}:{number}")
+            _apply(values, key, text)
+
+
 def load(path: Optional[str] = None) -> Dict[str, Any]:
     target = Path(path or os.environ.get("AIRY_MEMORY_CONF") or CONF)
     values = dict(DEFAULTS)
-    if target.is_file():
-        rows = target.read_text(encoding="utf-8").splitlines()
-        for number, raw in enumerate(rows, 1):
-            line = raw.strip()
-            if line and line[0] not in "#;":
-                key, text = _pair(line, f"{target}:{number}")
-                _apply(values, key, text)
+    _read(target, values)
     _validate(values)
     return values
