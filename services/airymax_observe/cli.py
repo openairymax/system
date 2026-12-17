@@ -180,19 +180,23 @@ def _emit_fw(found: fw.Survey) -> None:
     if not found.modules:
         print("  none")
     for mod in found.modules:
-        items = found.items_of(mod)
-        shown = [f"{item.file}={item.state}" for item in items
-                 if item.state != fw.UNKNOWN][:SHOWN]
-        rest = len(items) - len(shown)
-        if not shown:
-            body = "no-evidence"
-        else:
-            body = " ".join(shown) + (f" +{rest}" if rest else "")
-        print(f"  {mod:<16}{len(items):>4}  {body}")
+        body = _mod_body(found, mod)
+        print(f"  {mod:<16}{len(found.items_of(mod)):>4}  {body}")
     for name in found.names(fw.MISSING):
         print(f"missing {name}")
     for line in found.warnings[:SHOWN]:
         print(f"warning {line}")
+
+
+def _mod_body(found: fw.Survey, mod: str) -> str:
+    """单个模块的固件条目行：跳过无证据项，超出上限时补余量标记。"""
+    items = found.items_of(mod)
+    shown = [f"{item.file}={item.state}" for item in items
+             if item.state != fw.UNKNOWN][:SHOWN]
+    rest = len(items) - len(shown)
+    if not shown:
+        return "no-evidence"
+    return " ".join(shown) + (f" +{rest}" if rest else "")
 
 
 def _fw_state(found: fw.Survey) -> str:
