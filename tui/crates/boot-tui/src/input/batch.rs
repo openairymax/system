@@ -146,12 +146,23 @@ impl Batch {
 
     /// 读入并校验，直到积压达到 `max` 或 EOF。
     fn pump(&mut self, max: usize) -> Result<(), Refusal> {
-        while !self.eof && self.pending.len() < max {
-            match self.pull()? {
-                Pull::Line(raw) => self.offer(raw),
-                Pull::Oversize => self.fail(Refusal::invalid("frame")),
-                Pull::Eof => self.eof = true,
-            }
+        while self.wanted(max) {
+            self.advance()?;
+        }
+        Ok(())
+    }
+
+    /// 是否还需要继续取行：输入未结束且积压未到 `max`。
+    fn wanted(&self, max: usize) -> bool {
+        !self.eof && self.pending.len() < max
+    }
+
+    /// 取一行并落定：正常行入校验流程，超长行记拒绝，EOF 收口。
+    fn advance(&mut self) -> Result<(), Refusal> {
+        match self.pull()? {
+            Pull::Line(raw) => self.offer(raw),
+            Pull::Oversize => self.fail(Refusal::invalid("frame")),
+            Pull::Eof => self.eof = true,
         }
         Ok(())
     }
@@ -203,12 +214,7 @@ impl Batch {
 
     /// 处理一行：空行忽略，其余按 §2.4 校验后入队或记拒绝。
     fn offer(&mut self, mut raw: Vec<u8>) {
-        if raw.last() == Some(&b'\n') {
-            raw.pop();
-        }
-        if raw.last() == Some(&b'\r') {
-            raw.pop();
-        }
+        trim_end(&mut raw);
         let Ok(text) = String::from_utf8(raw) else {
             self.fail(Refusal::invalid("utf8"));
             return;
@@ -217,7 +223,12 @@ impl Batch {
             return;
         }
         self.total += 1;
-        match self.admit(&text) {
+        self.tally(&text);
+    }
+
+    /// 计入成功或失败，并把结果放进对应队列。
+    fn tally(&mut self, text: &str) {
+        match self.admit(text) {
             Ok(event) => {
                 self.ok += 1;
                 self.pending.push_back(event);
@@ -231,10 +242,27 @@ impl Batch {
 
     /// 校验一行并产出事件；失败只影响这一行。
     fn admit(&mut self, text: &str) -> Result<RawEvent, Reject> {
+        let intent = self.decode(text)?;
+        self.check_line(&intent)?;
+        Ok(RawEvent {
+            trace_id: intent.trace_id,
+            source: SourceKind::Batch,
+            trust: Trust::T3,
+            at: self.clock.now(),
+            body: RawBody::Line(text.to_string()),
+        })
+    }
+
+    /// 按语法与字段两关解析一行。
+    fn decode(&mut self, text: &str) -> Result<Intent, Reject> {
         let value =
             serde_json::from_str::<Value>(text).map_err(|err| self.bad(None, syntax(&err)))?;
-        let intent = serde_json::from_value::<Intent>(value.clone())
-            .map_err(|err| self.bad(Some(&value), shape(&err)))?;
+        serde_json::from_value::<Intent>(value.clone())
+            .map_err(|err| self.bad(Some(&value), shape(&err)))
+    }
+
+    /// 来源、信任级、意图本体与追踪号去重逐关校验。
+    fn check_line(&mut self, intent: &Intent) -> Result<(), Reject> {
         if intent.source.kind != SourceKind::Batch {
             return Err(self.reject(intent.trace_id, Refusal::invalid("source.kind")));
         }
@@ -247,13 +275,7 @@ impl Batch {
         if !self.seen.insert(intent.trace_id) {
             return Err(self.reject(intent.trace_id, Refusal::invalid("trace_id")));
         }
-        Ok(RawEvent {
-            trace_id: intent.trace_id,
-            source: SourceKind::Batch,
-            trust: Trust::T3,
-            at: self.clock.now(),
-            body: RawBody::Line(text.to_string()),
-        })
+        Ok(())
     }
 
     /// 无法解码成文本的行：计数、登记并继续。
@@ -270,6 +292,16 @@ impl Batch {
 
     fn reject(&self, trace: TraceId, refusal: Refusal) -> Reject {
         Reject::new(trace, refusal)
+    }
+}
+
+/// 去掉行尾的换行与回车。
+fn trim_end(raw: &mut Vec<u8>) {
+    if raw.last() == Some(&b'\n') {
+        raw.pop();
+    }
+    if raw.last() == Some(&b'\r') {
+        raw.pop();
     }
 }
 

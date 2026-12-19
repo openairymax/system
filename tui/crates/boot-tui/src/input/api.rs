@@ -104,11 +104,18 @@ impl Client {
             if self.buf.len() > MAX_FRAME {
                 return Pull::Bad(Refusal::invalid("frame"));
             }
-            match self.read_once() {
-                Step::More => continue,
-                Step::Idle => return Pull::Idle,
-                Step::Gone => return Pull::Gone,
+            if let Some(done) = self.read_step() {
+                return done;
             }
+        }
+    }
+
+    /// 读一次并归类；能继续循环返回 `None`。
+    fn read_step(&mut self) -> Option<Pull> {
+        match self.read_once() {
+            Step::More => None,
+            Step::Idle => Some(Pull::Idle),
+            Step::Gone => Some(Pull::Gone),
         }
     }
 
@@ -156,14 +163,22 @@ impl Client {
     /// 非阻塞写完一段；部分写继续，被信号打断重试，其余一律判失败。
     fn push(&mut self, mut data: &[u8]) -> bool {
         while !data.is_empty() {
-            match self.stream.write(data) {
-                Ok(0) => return false,
-                Ok(got) => data = &data[got..],
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return false,
-            }
+            let Ok(got) = self.write_once(data) else {
+                return false;
+            };
+            data = &data[got..];
         }
         true
+    }
+
+    /// 写一段；被信号打断返回 0 让调用方重试，其余错误判失败。
+    fn write_once(&mut self, data: &[u8]) -> Result<usize, ()> {
+        match self.stream.write(data) {
+            Ok(0) => Err(()),
+            Ok(got) => Ok(got),
+            Err(err) if err.kind() == ErrorKind::Interrupted => Ok(0),
+            Err(_) => Err(()),
+        }
     }
 }
 
@@ -311,14 +326,7 @@ impl Api {
 
     /// 校验一行并产出事件；`Ok(None)` 表示同一 `trace_id` 的重试。
     fn admit(&mut self, peer: Peer, text: &str) -> Result<Option<RawEvent>, Reject> {
-        let value = match serde_json::from_str::<Value>(text) {
-            Ok(value) => value,
-            Err(err) => return Err(self.bad(None, syntax(&err))),
-        };
-        let intent = match serde_json::from_value::<Intent>(value.clone()) {
-            Ok(intent) => intent,
-            Err(err) => return Err(self.bad(Some(&value), shape(&err))),
-        };
+        let (intent, value) = self.decode(text)?;
         let level = self.confirm(peer, &intent)?;
         if !self.mark(intent.trace_id) {
             return Ok(None);
@@ -330,6 +338,15 @@ impl Api {
             at: self.clock.now(),
             body: RawBody::Structured(value),
         }))
+    }
+
+    /// 按语法与字段两关解析一行；错误分别归到对应拒绝类别。
+    fn decode(&mut self, text: &str) -> Result<(Intent, Value), Reject> {
+        let value =
+            serde_json::from_str::<Value>(text).map_err(|err| self.bad(None, syntax(&err)))?;
+        let intent = serde_json::from_value::<Intent>(value.clone())
+            .map_err(|err| self.bad(Some(&value), shape(&err)))?;
+        Ok((intent, value))
     }
 
     /// 校验来源、权限与意图本体；通过后给出对端允许的信任级。
