@@ -174,7 +174,7 @@ fn alpha(byte: u8) -> Option<KeyEvent> {
 /// 是唯一 SSoT，这里由同一组表反查，不另维护一份键位映射。松键、Ctrl
 /// 与 Alt 组合、非可打印键一律返回 `None`——它们不是文本产物。
 pub fn key_byte_of(key: &KeyEvent) -> Option<u8> {
-    if key.action == KeyAction::Release || key.mods.ctrl || key.mods.alt {
+    if !text_key(key) {
         return None;
     }
     if key.code == KEY_SPACE {
@@ -183,6 +183,11 @@ pub fn key_byte_of(key: &KeyEvent) -> Option<u8> {
     letter_of(key)
         .or_else(|| digit_of(key))
         .or_else(|| punct_of(key))
+}
+
+/// 只有按下状态的普通键才可能产出文本，松键与 Ctrl/Alt 组合都不算。
+fn text_key(key: &KeyEvent) -> bool {
+    key.action != KeyAction::Release && !key.mods.ctrl && !key.mods.alt
 }
 
 fn letter_of(key: &KeyEvent) -> Option<u8> {
@@ -211,17 +216,22 @@ fn punct_of(key: &KeyEvent) -> Option<u8> {
 }
 
 fn printed(byte: u8) -> Option<KeyEvent> {
-    let (code, shift) = match byte {
-        b'a'..=b'z' => (LETTER[usize::from(byte - b'a')], false),
-        b'A'..=b'Z' => (LETTER[usize::from(byte - b'A')], true),
-        b'0'..=b'9' => (DIGIT[usize::from(byte - b'0')], false),
-        b' ' => (KEY_SPACE, false),
-        _ => {
-            let (_, code, shift) = *PUNCT.iter().find(|row| row.0 == byte)?;
-            (code, shift)
-        }
-    };
+    let (code, shift) = glyph(byte)?;
     Some(key_of(code, shift_mods(shift)))
+}
+
+/// 可打印字节到键码与 Shift 标记；字母、数字、空格与标点各归其表。
+fn glyph(byte: u8) -> Option<(u16, bool)> {
+    match byte {
+        b'a'..=b'z' => Some((LETTER[usize::from(byte - b'a')], false)),
+        b'A'..=b'Z' => Some((LETTER[usize::from(byte - b'A')], true)),
+        b'0'..=b'9' => Some((DIGIT[usize::from(byte - b'0')], false)),
+        b' ' => Some((KEY_SPACE, false)),
+        _ => PUNCT
+            .iter()
+            .find(|row| row.0 == byte)
+            .map(|row| (row.1, row.2)),
+    }
 }
 
 fn key_of(code: u16, mods: Mods) -> KeyEvent {

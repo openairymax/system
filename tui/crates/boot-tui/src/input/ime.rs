@@ -46,7 +46,7 @@ use std::time::Duration;
 use boot_ime::ipc::{self, Frame, Msg, REPLAY};
 use boot_ime::reply::{self, Outcome};
 
-use super::link::{Client, Trouble};
+use super::link::{Client, Link, Trouble};
 
 /// 建立连接后等待 open 应答的毫秒数；与守护的慢阈值同量级。
 pub const CONNECT_MS: u64 = 50;
@@ -230,13 +230,8 @@ impl Ime {
     /// 按会话与序号校验一次收发；任何失败都按链路断上报（`None`）。
     fn exchange(&mut self, frame: &Frame) -> Option<Outcome> {
         let link = self.core.link()?;
-        ipc::write(&mut link.stream, frame).ok()?;
-        match reply::read(&mut link.reader) {
-            Ok(reply) if reply.session == frame.session && reply.seq == frame.seq => {
-                Some(reply.outcome)
-            }
-            _ => None,
-        }
+        let reply = io_roundtrip(link, frame).ok()?;
+        checked(reply, &frame.session, frame.seq)
     }
 
     /// 失败落状态：切连接、进 Recovering，并立即重连重放一次。
@@ -281,8 +276,27 @@ fn handshake(core: &mut Client<State>) -> Result<(), State> {
     let session = core.session.clone();
     let frame = Frame::new(session.clone(), 0, Msg::Open);
     let link = core.link().ok_or(State::Slow)?;
-    ipc::write(&mut link.stream, &frame).map_err(|_| State::Slow)?;
-    let reply = reply::read(&mut link.reader).map_err(|_| State::Slow)?;
+    let reply = io_roundtrip(link, &frame).map_err(|_| State::Slow)?;
+    accepted(&reply, &session)
+}
+
+/// 单次写入与读取；错误留给调用方按链路断或超时分档。
+fn io_roundtrip(link: &mut Link, frame: &Frame) -> Result<boot_ime::reply::Reply, ()> {
+    ipc::write(&mut link.stream, frame).map_err(|_| ())?;
+    reply::read(&mut link.reader).map_err(|_| ())
+}
+
+/// 应答的会话、序号与结果都要对上，open 才成立。
+fn checked(reply: boot_ime::reply::Reply, session: &str, seq: u64) -> Option<Outcome> {
+    if reply.session == session && reply.seq == seq {
+        Some(reply.outcome)
+    } else {
+        None
+    }
+}
+
+/// open 的应答固定要求 idle。
+fn accepted(reply: &boot_ime::reply::Reply, session: &str) -> Result<(), State> {
     if reply.session == session && reply.seq == 0 && reply.outcome == Outcome::Idle {
         Ok(())
     } else {

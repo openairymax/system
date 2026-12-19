@@ -217,12 +217,7 @@ impl VoiceSource {
         let session = self.core.session.clone();
         let frame = Frame::new(session.clone(), seq, request);
         let link = self.core.link().ok_or(State::Slow)?;
-        link.wait(wait).map_err(grade)?;
-        send(link, &frame)?;
-        let answer = take(link)?;
-        if answer.session() != session || answer.seq() != seq {
-            return Err(State::Slow);
-        }
+        let answer = roundtrip(link, wait, &frame, &session)?;
         self.core.settle(seq);
         Ok(answer)
     }
@@ -280,6 +275,27 @@ fn reply_state(core: &mut Client<State>, seq: u64, answer: &Answer) -> Result<()
         Wire::Closed => Err(State::Unavailable),
         Wire::Result(_) => Err(State::Slow),
     }
+}
+
+/// 等读窗口、发帧、收应答，再核对会话与序号。
+fn roundtrip(
+    link: &mut Link,
+    wait: Duration,
+    frame: &Frame,
+    session: &str,
+) -> Result<Answer, State> {
+    link.wait(wait).map_err(grade)?;
+    send(link, frame)?;
+    let answer = take(link)?;
+    matched(answer, session, frame.seq)
+}
+
+/// 应答必须回到本次会话与本次序号，否则按超时处理。
+fn matched(answer: Answer, session: &str, seq: u64) -> Result<Answer, State> {
+    if answer.session() != session || answer.seq() != seq {
+        return Err(State::Slow);
+    }
+    Ok(answer)
 }
 
 /// 把一帧写到连接上；编码失败或写失败都按链路故障处理。

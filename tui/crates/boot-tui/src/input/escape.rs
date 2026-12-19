@@ -194,23 +194,33 @@ fn csi(bytes: &[u8]) -> Step {
 fn final_key(bytes: &[u8], end: usize) -> Step {
     let args = params(&bytes[2..end]);
     let fin = bytes[end];
-    let code = match fin {
+    let code = final_code(fin, &args);
+    let mods = mods_of_key(fin, &args);
+    match code {
+        Some(code) => key_of(code, mods, end + 1),
+        None => Step::Unknown { used: end + 1 },
+    }
+}
+
+/// 终结字节与参数共同决定键码；反 Tab 与 `~` 序列各有前缀规则。
+fn final_code(fin: u8, args: &[u16]) -> Option<u16> {
+    match fin {
         b'Z' => Some(key::KEY_TAB),
         b'~' => lookup16(TILDE, args.first().copied().unwrap_or(0)),
         _ => lookup8(CSI_FINAL, fin),
-    };
-    let mods = if fin == b'Z' {
+    }
+}
+
+/// 反 Tab 固定带 Shift，其余按 `;` 后的修饰参数解码。
+fn mods_of_key(fin: u8, args: &[u16]) -> Mods {
+    if fin == b'Z' {
         Mods {
             shift: true,
             ctrl: false,
             alt: false,
         }
     } else {
-        mods_of(&args)
-    };
-    match code {
-        Some(code) => key_of(code, mods, end + 1),
-        None => Step::Unknown { used: end + 1 },
+        mods_of(args)
     }
 }
 
