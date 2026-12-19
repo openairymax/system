@@ -14,6 +14,7 @@
 use crate::AsrError;
 
 /// 一次语音输入的可观测状态；字符串即状态栏取值。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Availability {
     /// 模型已校验，可以开始采集。
@@ -26,26 +27,33 @@ pub enum Availability {
     Empty,
 }
 
+/// 状态与状态栏取值的对照表；顺序由下方编译期断言钉死。
+const STATUS_TOKENS: [(Availability, &str); 4] = [
+    (Availability::Ready, "ready"),
+    (Availability::Unavailable, "unavailable"),
+    (Availability::Busy, "busy"),
+    (Availability::Empty, "empty"),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < STATUS_TOKENS.len() {
+        assert!(STATUS_TOKENS[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 impl Availability {
     /// 状态栏取值：`asr=<status>`。
     pub fn status(&self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Unavailable => "unavailable",
-            Self::Busy => "busy",
-            Self::Empty => "empty",
-        }
+        STATUS_TOKENS[*self as usize].1
     }
 
     /// 由状态栏取值还原；未知取值返回 `None`，不做近似匹配。
     pub fn from_status(text: &str) -> Option<Self> {
-        Some(match text {
-            "ready" => Self::Ready,
-            "unavailable" => Self::Unavailable,
-            "busy" => Self::Busy,
-            "empty" => Self::Empty,
-            _ => return None,
-        })
+        STATUS_TOKENS
+            .iter()
+            .find_map(|(state, token)| (*token == text).then_some(*state))
     }
 
     /// 是否允许开始一次采集。

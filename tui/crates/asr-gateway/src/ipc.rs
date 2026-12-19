@@ -37,7 +37,9 @@ pub const SOCKET: &str = "/run/airy/asr.sock";
 pub const MAX_FRAME: usize = 64 * 1024;
 
 /// 客户端请求。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Request {
     /// 建立或确认会话。
     Open,
@@ -51,16 +53,27 @@ pub enum Request {
     Close,
 }
 
+/// 请求的线上名字；顺序与 [`Request`] 的判别值一致。
+const REQUEST_NAMES: [(Request, &str); 5] = [
+    (Request::Open, "open"),
+    (Request::Start, "start"),
+    (Request::Stop, "stop"),
+    (Request::Cancel, "cancel"),
+    (Request::Close, "close"),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < REQUEST_NAMES.len() {
+        assert!(REQUEST_NAMES[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 impl Request {
     /// 线格式里的稳定名字。
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Cancel => "cancel",
-            Self::Close => "close",
-        }
+        REQUEST_NAMES[self as usize].1
     }
 }
 
@@ -179,14 +192,10 @@ impl Frame {
 
     /// 转成线格式。
     fn wire(&self) -> Req {
-        let session = self.session.clone();
-        let seq = self.seq;
-        match self.request {
-            Request::Open => Req::Open { session, seq },
-            Request::Start => Req::Start { session, seq },
-            Request::Stop => Req::Stop { session, seq },
-            Request::Cancel => Req::Cancel { session, seq },
-            Request::Close => Req::Close { session, seq },
+        Req {
+            session: self.session.clone(),
+            seq: self.seq,
+            msg: self.request,
         }
     }
 }
@@ -527,33 +536,18 @@ impl Session {
     }
 }
 
-/// 请求线格式；`msg` 是判别名。
+/// 请求线格式；`msg` 承载请求类别。
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "msg", rename_all = "lowercase")]
-enum Req {
-    /// 建立会话。
-    Open { session: String, seq: u64 },
-    /// 开始采集。
-    Start { session: String, seq: u64 },
-    /// 结束采集。
-    Stop { session: String, seq: u64 },
-    /// 放弃采集。
-    Cancel { session: String, seq: u64 },
-    /// 关闭会话。
-    Close { session: String, seq: u64 },
+struct Req {
+    session: String,
+    seq: u64,
+    msg: Request,
 }
 
 impl Req {
-    /// 线格式到帧；未知字段由 serde 忽略，未知判别名已在上一步拒绝。
+    /// 线格式到帧；未知字段由 serde 忽略，未知判别名已在解析时拒绝。
     fn into_frame(self) -> Frame {
-        let (session, seq, request) = match self {
-            Self::Open { session, seq } => (session, seq, Request::Open),
-            Self::Start { session, seq } => (session, seq, Request::Start),
-            Self::Stop { session, seq } => (session, seq, Request::Stop),
-            Self::Cancel { session, seq } => (session, seq, Request::Cancel),
-            Self::Close { session, seq } => (session, seq, Request::Close),
-        };
-        Frame::new(session, seq, request)
+        Frame::new(self.session, self.seq, self.msg)
     }
 }
 
