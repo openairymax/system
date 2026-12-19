@@ -241,35 +241,46 @@ impl App {
     pub fn step(&mut self, events: &[RawEvent]) {
         let mut dirty = false;
         for event in events {
-            match &event.body {
-                RawBody::Key(key) => self.on_key(key),
-                RawBody::Structured(value) => dirty |= self.on_intent(event, value),
-                RawBody::Line(text) => dirty |= self.on_line(event, text),
-                RawBody::Transcript {
-                    text,
-                    confidence,
-                    audio_ref,
-                } => dirty |= self.on_heard(text, *confidence, audio_ref),
-            }
+            dirty |= self.on_event(event);
         }
         if dirty {
             self.grid.touch_all();
         }
     }
 
+    /// 处理单个事件，返回是否改变了会话内容。
+    fn on_event(&mut self, event: &RawEvent) -> bool {
+        match &event.body {
+            RawBody::Key(key) => {
+                self.on_key(key);
+                false
+            }
+            RawBody::Structured(value) => self.on_intent(event, value),
+            RawBody::Line(text) => self.on_line(event, text),
+            RawBody::Transcript {
+                text,
+                confidence,
+                audio_ref,
+            } => self.on_heard(text, *confidence, audio_ref),
+        }
+    }
+
     /// 模态层优先，其次输入行，最后才是会话动作。
     fn on_key(&mut self, key: &crate::input::KeyEvent) {
-        if key.action == crate::input::KeyAction::Release {
+        if key.action == crate::input::KeyAction::Release || self.consumed(key) {
             return;
         }
-        if self.consumed(key) {
-            return;
+        if let Some(action) = keymap::lookup(key) {
+            self.act(action);
         }
-        match keymap::lookup(key) {
-            Some(Action::Compose) => self.open_edit(Mode::Ime),
-            Some(Action::Ascii) => self.open_edit(Mode::Ascii),
-            Some(action) => self.perform(action),
-            None => {}
+    }
+
+    /// 把按键动作落到对应的面板或会话入口。
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Compose => self.open_edit(Mode::Ime),
+            Action::Ascii => self.open_edit(Mode::Ascii),
+            other => self.perform(other),
         }
     }
 
@@ -333,25 +344,29 @@ impl App {
     /// 这里发起任何请求。
     pub fn voice_reply(&mut self, reply: VoiceReply) {
         self.set_asr(reply.status.map(str::to_owned));
-        match reply.ask {
-            VoiceAsk::Probe => {}
-            VoiceAsk::Start => {
-                self.rec = reply.status.is_none();
-                if let Some(word) = reply.status {
-                    self.record(Role::System, refusal(word));
-                }
-            }
-            VoiceAsk::Stop | VoiceAsk::Cancel => {
-                self.rec = false;
-                if let Some(word) = reply.status {
-                    self.record(Role::System, refusal(word));
-                }
-            }
-        }
+        self.settle_ask(&reply);
         if let Some((text, confidence, audio)) = reply.heard() {
             self.on_heard(&text, confidence, &audio);
         }
         self.grid.touch_all();
+    }
+
+    /// 依请求类型更新采集标记，并把降级词记进会话流。
+    fn settle_ask(&mut self, reply: &VoiceReply) {
+        let word = match reply.ask {
+            VoiceAsk::Probe => return,
+            VoiceAsk::Start => {
+                self.rec = reply.status.is_none();
+                reply.status
+            }
+            VoiceAsk::Stop | VoiceAsk::Cancel => {
+                self.rec = false;
+                reply.status
+            }
+        };
+        if let Some(word) = word {
+            self.record(Role::System, refusal(word));
+        }
     }
 
     /// 识别结果落进草稿行；输入行或模态层占用时如实拒绝，不覆盖用户输入。
@@ -424,6 +439,12 @@ impl App {
         if key.mods.ctrl {
             return self.ctrl_edit(key.code);
         }
+        self.edit_key(key);
+        true
+    }
+
+    /// 输入行内的非 Ctrl 按键；未命中编辑键的字节交给组合区。
+    fn edit_key(&mut self, key: &crate::input::KeyEvent) {
         match key.code {
             crate::input::KEY_ESC => self.cancel_edit(),
             crate::input::KEY_F2 => self.open_edit(Mode::Ime),
@@ -431,7 +452,6 @@ impl App {
             crate::input::KEY_BACKSPACE => self.erase_edit(),
             _ => self.feed_edit(key),
         }
-        true
     }
 
     /// Ctrl 组合：只把 Ctrl-C 让给退出层，其余按键留在输入行内。
@@ -536,25 +556,31 @@ impl App {
             _ => return,
         }
         let confirm = self.confirm.take().expect("确认框在场");
+        self.finish_confirm(confirm);
+    }
+
+    /// 确认框落定：同意则入队并记账，取消则只记一行。
+    fn finish_confirm(&mut self, confirm: Confirm) {
         match confirm.dialog.reply() {
-            Reply::Yes => {
-                self.asks
-                    .push_back((confirm.action.clone(), confirm.trace.clone()));
-                self.record(
-                    Role::Exec,
-                    format!(
-                        "{} · 已提交（追踪 {}…）",
-                        confirm.action,
-                        &confirm.trace[..8]
-                    ),
-                );
-            }
-            Reply::No => {
-                self.record(Role::Exec, format!("{} · 已取消", confirm.action));
-            }
+            Reply::Yes => self.accept_confirm(&confirm),
+            Reply::No => self.record(Role::Exec, format!("{} · 已取消", confirm.action)),
             _ => {}
         }
         self.grid.touch_all();
+    }
+
+    /// 同意执行：动作与追踪号一起入队，并在会话流里记一行。
+    fn accept_confirm(&mut self, confirm: &Confirm) {
+        self.asks
+            .push_back((confirm.action.clone(), confirm.trace.clone()));
+        self.record(
+            Role::Exec,
+            format!(
+                "{} · 已提交（追踪 {}…）",
+                confirm.action,
+                &confirm.trace[..8]
+            ),
+        );
     }
 
     /// 批处理的一行：适配器已按 §3.4 校验为一条完整意图，这里与结构化
