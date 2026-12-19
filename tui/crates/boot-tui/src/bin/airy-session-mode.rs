@@ -60,7 +60,8 @@ const READY_BASE: &str = "ready-base";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
         ["--switch", word] => worker(word),
         [word] => dispatch(word),
         _ => usage(),
