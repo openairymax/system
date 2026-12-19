@@ -61,10 +61,18 @@ const READY_BASE: &str = "ready-base";
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [word] if word == "status" => status(),
-        [flag, word] if flag == "--switch" => worker(word),
-        [word] => user(word),
+        ["--switch", word] => worker(word),
+        [word] => dispatch(word),
         _ => usage(),
+    }
+}
+
+/// 单参数入口：`status` 只读回显，其余按目标会话提交切换。
+fn dispatch(word: &str) -> ExitCode {
+    if word == "status" {
+        status()
+    } else {
+        user(word)
     }
 }
 
@@ -83,9 +91,8 @@ fn status() -> ExitCode {
 
 /// 用户侧：校验系统状态与当前模式，然后只提交作业。
 fn user(word: &str) -> ExitCode {
-    let want = match Choice::parse(word) {
-        Some(want) => want,
-        None => return usage(),
+    let Some(want) = Choice::parse(word) else {
+        return usage();
     };
     let state = out(SYSTEMCTL, &["is-system-running"]);
     if !ready_state(&state) {
@@ -125,9 +132,8 @@ fn submit(unit: &str, want: Choice) -> ExitCode {
 
 /// root 侧：取锁后执行切换，失败限时回滚。
 fn worker(word: &str) -> ExitCode {
-    let want = match Choice::parse(word) {
-        Some(want) => want,
-        None => return usage(),
+    let Some(want) = Choice::parse(word) else {
+        return usage();
     };
     let dir = root::path(DIR);
     // 注销请求由 path 单元触发本事务，进门即消费，文件再出现才能再触发；
@@ -158,16 +164,21 @@ fn perform(dir: &Path, want: Choice, _guard: Guard) -> ExitCode {
     }
     if old == Some(want) {
         // 已在目标上：只确保会话还在（TUI 退出后 getty 可能已接管 tty1）。
-        let _ = match want {
-            Choice::Gui => start_gui(),
-            Choice::Tui => start_tui(),
-        };
+        ensure(want);
         return settle(dir, old, want, &reason);
     }
     match apply(want) {
         Ok(()) => settle(dir, old, want, &reason),
         Err(cause) => rollback(dir, old, want, cause),
     }
+}
+
+/// 拉起目标会话本身；调用方只关心后续判据，结果在此忽略。
+fn ensure(want: Choice) {
+    let _ = match want {
+        Choice::Gui => start_gui(),
+        Choice::Tui => start_tui(),
+    };
 }
 
 /// 切换成功：写两页并落 journal。
@@ -184,10 +195,7 @@ fn settle(dir: &std::path::Path, old: Option<Choice>, want: Choice, reason: &str
 fn rollback(dir: &std::path::Path, old: Option<Choice>, want: Choice, cause: &str) -> ExitCode {
     let back = fallback(old);
     let _ = write_want(dir, back);
-    let _ = match back {
-        Choice::Gui => start_gui(),
-        Choice::Tui => start_tui(),
-    };
+    ensure(back);
     if let Err(err) = write_pages(dir, back) {
         eprintln!("AIRYMAX-SESSION-MODE write=mode error={err}");
     }

@@ -164,13 +164,11 @@ fn interactive(secs: u64, fallback: Choice) -> (Choice, &'static str) {
     if secs == 0 {
         return (fallback, "timeout");
     }
-    let mut tty = match open_tty() {
-        Ok(tty) => tty,
-        Err(_) => return (fallback, "no-tty"),
+    let Ok(mut tty) = open_tty() else {
+        return (fallback, "no-tty");
     };
-    let saved = match rustix::termios::tcgetattr(&tty) {
-        Ok(saved) => saved,
-        Err(_) => return (fallback, "no-termios"),
+    let Ok(saved) = rustix::termios::tcgetattr(&tty) else {
+        return (fallback, "no-termios");
     };
     let mut raw = saved.clone();
     raw.make_raw();
@@ -192,29 +190,33 @@ fn wait_key(tty: &mut File, secs: u64, fallback: Choice) -> (Choice, &'static st
     draw_all(tty, secs, fallback);
     let mut left = secs;
     loop {
-        let mut fds = [rustix::event::PollFd::new(
-            &*tty,
-            rustix::event::PollFlags::IN,
-        )];
-        let tick = rustix::event::Timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        };
-        match rustix::event::poll(&mut fds, Some(&tick)) {
-            Ok(0) => {
-                left -= 1;
-                draw_left(tty, left, fallback);
-                if left == 0 {
-                    return (fallback, "timeout");
-                }
-            }
-            Ok(_) => {
-                if let Some(choice) = read_choice(tty) {
-                    return (choice, "key");
-                }
-            }
-            Err(_) => return (fallback, "poll"),
+        if let Some(done) = wait_once(tty, &mut left, fallback) {
+            return done;
         }
+    }
+}
+
+/// 单轮等待：一秒超时重绘倒计时，可读则判定按键，poll 出错即回落。
+fn wait_once(tty: &mut File, left: &mut u64, fallback: Choice) -> Option<(Choice, &'static str)> {
+    let mut fds = [rustix::event::PollFd::new(
+        &*tty,
+        rustix::event::PollFlags::IN,
+    )];
+    let tick = rustix::event::Timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    };
+    match rustix::event::poll(&mut fds, Some(&tick)) {
+        Ok(0) => {
+            *left -= 1;
+            draw_left(tty, *left, fallback);
+            if *left == 0 {
+                return Some((fallback, "timeout"));
+            }
+            None
+        }
+        Ok(_) => read_choice(tty).map(|choice| (choice, "key")),
+        Err(_) => Some((fallback, "poll")),
     }
 }
 
