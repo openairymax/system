@@ -175,20 +175,22 @@ fn after_esc(bytes: &[u8]) -> Step {
 }
 
 fn csi(bytes: &[u8]) -> Step {
-    let mut skip = false;
-    for (pos, byte) in bytes.iter().enumerate().skip(2) {
-        if (0x40..=0x7e).contains(byte) {
-            return if skip {
-                Step::Unknown { used: pos + 1 }
-            } else {
-                final_key(bytes, pos)
-            };
-        }
-        if !byte.is_ascii_digit() && *byte != b';' {
-            skip = true;
-        }
+    let Some(end) = bytes
+        .iter()
+        .skip(2)
+        .position(|byte| (0x40..=0x7e).contains(byte))
+        .map(|at| at + 2)
+    else {
+        return Step::NeedMore;
+    };
+    let valid = bytes[2..end]
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || *byte == b';');
+    if valid {
+        final_key(bytes, end)
+    } else {
+        Step::Unknown { used: end + 1 }
     }
-    Step::NeedMore
 }
 
 fn final_key(bytes: &[u8], end: usize) -> Step {

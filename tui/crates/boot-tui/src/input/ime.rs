@@ -55,6 +55,7 @@ pub const CONNECT_MS: u64 = 50;
 pub const READ_MS: u64 = 50;
 
 /// 客户端五态；任何非 Ready 状态都不阻断按键。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// 尚未探测，或已关闭连接。
@@ -71,16 +72,28 @@ pub enum State {
     Recovering,
 }
 
+/// 状态栏取值；顺序由下方编译期断言钉死。
+const IME_WORDS: [(State, Option<&'static str>); 6] = [
+    (State::Unknown, None),
+    (State::Ready, None),
+    (State::NoDict, Some("no-dict")),
+    (State::Missing, Some("down")),
+    (State::Slow, Some("slow")),
+    (State::Recovering, Some("recovering")),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < IME_WORDS.len() {
+        assert!(IME_WORDS[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 impl State {
     /// 状态栏取值；未探测或正常时不显示。
     pub fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Unknown | Self::Ready => None,
-            Self::NoDict => Some("no-dict"),
-            Self::Missing => Some("down"),
-            Self::Slow => Some("slow"),
-            Self::Recovering => Some("recovering"),
-        }
+        IME_WORDS[self as usize].1
     }
 
     /// 会话能否收发；词典缺失仍要组合，只有真正没建链才挡。

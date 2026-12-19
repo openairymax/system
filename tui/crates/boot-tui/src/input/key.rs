@@ -222,10 +222,10 @@ fn printed(byte: u8) -> Option<KeyEvent> {
 
 /// 可打印字节到键码与 Shift 标记；字母、数字、空格与标点各归其表。
 fn glyph(byte: u8) -> Option<(u16, bool)> {
-    match byte {
-        b'a'..=b'z' => Some((LETTER[usize::from(byte - b'a')], false)),
-        b'A'..=b'Z' => Some((LETTER[usize::from(byte - b'A')], true)),
-        b'0'..=b'9' => Some((DIGIT[usize::from(byte - b'0')], false)),
+    let lower = byte.to_ascii_lowercase();
+    match lower {
+        b'a'..=b'z' => Some((LETTER[usize::from(lower - b'a')], byte != lower)),
+        b'0'..=b'9' => Some((DIGIT[usize::from(lower - b'0')], false)),
         b' ' => Some((KEY_SPACE, false)),
         _ => PUNCT
             .iter()

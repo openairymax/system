@@ -45,6 +45,7 @@ pub const READ_MS: u64 = 50;
 pub const STOP_MS: u64 = 8_000;
 
 /// 客户端状态；任何非 Ready 状态都不阻断键盘，但必须在状态栏可见。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// 尚未探测，或已关闭连接。
@@ -61,16 +62,28 @@ pub enum State {
     Slow,
 }
 
+/// 状态栏取值；顺序由下方编译期断言钉死。
+const VOICE_WORDS: [(State, Option<&'static str>); 6] = [
+    (State::Unknown, None),
+    (State::Ready, None),
+    (State::Unavailable, Some("unavailable")),
+    (State::Busy, Some("busy")),
+    (State::Empty, Some("empty")),
+    (State::Slow, Some("slow")),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < VOICE_WORDS.len() {
+        assert!(VOICE_WORDS[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 impl State {
     /// 状态栏取值；`None` 表示不显示该项（未探测或通道正常）。
     pub fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Unknown | Self::Ready => None,
-            Self::Unavailable => Some("unavailable"),
-            Self::Busy => Some("busy"),
-            Self::Empty => Some("empty"),
-            Self::Slow => Some("slow"),
-        }
+        VOICE_WORDS[self as usize].1
     }
 
     /// 网关给出的降级状态；三种取值由 asr-gateway 裁定，客户端不自造。
@@ -257,10 +270,7 @@ fn handshake(core: &mut Client<State>) -> Result<(), State> {
     let frame = Frame::new(session.clone(), seq, Request::Open);
     let link = core.link().ok_or(State::Slow)?;
     send(link, &frame)?;
-    let answer = take(link)?;
-    if answer.session() != session || answer.seq() != seq {
-        return Err(State::Slow);
-    }
+    let answer = matched(take(link)?, &session, seq)?;
     reply_state(core, seq, &answer)
 }
 
