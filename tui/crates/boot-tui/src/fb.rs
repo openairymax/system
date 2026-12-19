@@ -369,9 +369,7 @@ fn seek(cp: u32, count: usize) -> Option<&'static [u8]> {
     while lo < hi {
         let mid = (lo + hi) / 2;
         let start = HEAD + mid * REC_BYTES;
-        let Some(key) = key_at(start) else {
-            return None;
-        };
+        let key = key_at(start)?;
         if key == cp {
             return Some(&ATLAS[start + CP_BYTES..start + REC_BYTES]);
         }

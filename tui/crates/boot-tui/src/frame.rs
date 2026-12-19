@@ -73,8 +73,17 @@ const FOOT_SLOW: &str = "render=slow · q 退出";
 /// 终端小于最小尺寸时的单行提示。
 const SMALL: &str = "终端过小（最小 40×12），请调整窗口后按 F5";
 
+/// 面板动作落点签名。
+type PanelStep = fn(&mut Palette);
+
+/// 会话动作落点签名。
+type AppStep = fn(&mut App);
+
+/// 回看动作落点签名。
+type ScrollStep = fn(&mut Scroll);
+
 /// 面板按键落点表：关闭、上移与下移直接落到面板方法。
-const PANEL_KEYS: [(Action, fn(&mut Palette)); 5] = [
+const PANEL_KEYS: [(Action, PanelStep); 5] = [
     (Action::Cancel, Palette::close),
     (Action::Menu, Palette::close),
     (Action::Quit, Palette::close),
@@ -83,13 +92,13 @@ const PANEL_KEYS: [(Action, fn(&mut Palette)); 5] = [
 ];
 
 /// 会话动作落点表：重绘与语音切换落到会话方法。
-const APPLY_ACTS: [(Action, fn(&mut App)); 2] = [
+const APPLY_ACTS: [(Action, AppStep); 2] = [
     (Action::Redraw, App::repaint),
     (Action::Voice, App::toggle_voice),
 ];
 
 /// 回看动作与滚动方法对照表。
-const SCROLL_ACTS: [(Action, fn(&mut Scroll)); 4] = [
+const SCROLL_ACTS: [(Action, ScrollStep); 4] = [
     (Action::PageUp, Scroll::page_up),
     (Action::PageDown, Scroll::page_dn),
     (Action::Top, Scroll::home),
