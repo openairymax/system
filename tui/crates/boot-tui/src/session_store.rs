@@ -111,13 +111,20 @@ fn render(record: &Record) -> String {
 /// 严格解析：两行、按序、无未知键。
 fn parse(text: &str) -> Option<Record> {
     let mut lines = text.lines();
-    let state = lines.next()?.strip_prefix("state=")?;
-    let note = lines.next()?.strip_prefix("note=")?;
+    let status = lines.next()?;
+    let note = lines.next()?;
     if lines.next().is_some() {
         return None;
     }
+    record_of(status, note)
+}
+
+/// 把两行原文还原成一条记录；前缀不符或状态未知都不采纳。
+fn record_of(status: &str, note: &str) -> Option<Record> {
+    let state = State::parse(status.strip_prefix("state=")?)?;
+    let note = note.strip_prefix("note=")?;
     Some(Record {
-        state: State::parse(state)?,
+        state,
         note: note.to_owned(),
     })
 }

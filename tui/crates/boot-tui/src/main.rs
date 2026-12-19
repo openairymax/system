@@ -51,9 +51,7 @@ fn run() -> Result<(), Refusal> {
     let store = Store::system();
     let prior = store.load();
     let stop = recover::Stop::arm()?;
-    let mut keys = Keys::open()?;
-    let mut display = Display::open()?;
-    let mut app = runtime::start(&mut display)?;
+    let (mut keys, mut display, mut app) = open_session()?;
     if let Some(gone) = prior.filter(|record| record.state != State::Done) {
         app.show_recovery(&gone);
     }
@@ -71,6 +69,14 @@ fn run() -> Result<(), Refusal> {
     drive(&store, &stop, &mut stage)?;
     save(&store, State::Done, "quit");
     Ok(())
+}
+
+/// 装配界面资源并上首帧。
+fn open_session() -> Result<(Keys, Display, App), Refusal> {
+    let keys = Keys::open()?;
+    let mut display = Display::open()?;
+    let app = runtime::start(&mut display)?;
+    Ok((keys, display, app))
 }
 
 /// 帧循环要驱动的界面资源；借用集中在一次调用期间。

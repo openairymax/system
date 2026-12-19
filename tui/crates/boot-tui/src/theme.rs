@@ -81,15 +81,27 @@ impl Theme {
 
 /// 处理一行，返回当前分区。
 fn step(theme: &mut Theme, sect: Option<Sect>, line: &str, at: usize) -> Result<Sect, Refusal> {
-    if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return sect_of(name.trim());
+    if let Some(name) = header_of(line) {
+        return sect_of(name);
     }
     let sect = sect.ok_or_else(|| refuse_at(at, "键出现在任何分区之前"))?;
+    apply_line(theme, sect, line, at)?;
+    Ok(sect)
+}
+
+/// 分区头 `[name]` 里的名字。
+fn header_of(line: &str) -> Option<&str> {
+    line.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim)
+}
+
+/// 解析一条 `键 = 值` 并写入当前分区。
+fn apply_line(theme: &mut Theme, sect: Sect, line: &str, at: usize) -> Result<(), Refusal> {
     let (key, val) = line
         .split_once('=')
         .ok_or_else(|| refuse_at(at, "不是「键 = 值」形式"))?;
-    apply(theme, sect, key.trim(), val.trim(), at)?;
-    Ok(sect)
+    apply(theme, sect, key.trim(), val.trim(), at)
 }
 
 /// 分区名到分区的映射。
@@ -158,16 +170,23 @@ fn attrs_of(val: &str, at: usize) -> Result<Attr, Refusal> {
     Ok(attr)
 }
 
+/// 属性名与属性位的对照表。
+const ATTRS: [(&str, Attr); 5] = [
+    ("none", Attr::NONE),
+    ("bold", Attr::BOLD),
+    ("dim", Attr::DIM),
+    ("underline", Attr::UNDER),
+    ("reverse", Attr::REV),
+];
+
 /// 单个属性名到属性位的映射。
 fn attr_of(name: &str, at: usize) -> Result<Attr, Refusal> {
-    match name {
-        "none" => Ok(Attr::NONE),
-        "bold" => Ok(Attr::BOLD),
-        "dim" => Ok(Attr::DIM),
-        "underline" => Ok(Attr::UNDER),
-        "reverse" => Ok(Attr::REV),
-        other => Err(refuse_at(at, format!("未知属性 {other}"))),
+    for (word, attr) in ATTRS {
+        if name == word {
+            return Ok(attr);
+        }
     }
+    Err(refuse_at(at, format!("未知属性 {name}")))
 }
 
 /// 带行号的拒绝。

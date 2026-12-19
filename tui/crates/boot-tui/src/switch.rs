@@ -103,25 +103,37 @@ enum Attempt {
 
 /// 单次取锁：新建锁写入 PID，遇已有锁则判活或回收。
 fn acquire(dir: &Path, path: &Path, pid: u32) -> io::Result<Attempt> {
-    match fs::OpenOptions::new()
+    match create_lock(path) {
+        Ok(mut file) => {
+            write_pid(&mut file, pid)?;
+            Ok(Attempt::Held)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => reclaim(dir, path),
+        Err(err) => Err(err),
+    }
+}
+
+/// 独占新建锁文件。
+fn create_lock(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-    {
-        Ok(mut file) => {
-            use std::io::Write;
-            writeln!(file, "{pid}")?;
-            Ok(Attempt::Held)
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            if busy(dir) {
-                return Ok(Attempt::Busy);
-            }
-            fs::remove_file(path).ok();
-            Ok(Attempt::Stale)
-        }
-        Err(err) => Err(err),
+}
+
+/// 把持锁进程号写进锁文件。
+fn write_pid(file: &mut fs::File, pid: u32) -> io::Result<()> {
+    use std::io::Write;
+    writeln!(file, "{pid}")
+}
+
+/// 已有锁文件：存活判占用，否则回收为陈旧。
+fn reclaim(dir: &Path, path: &Path) -> io::Result<Attempt> {
+    if busy(dir) {
+        return Ok(Attempt::Busy);
     }
+    fs::remove_file(path).ok();
+    Ok(Attempt::Stale)
 }
 
 /// 是否有存活事务持锁；锁文件不可读按持锁处理，宁可拒绝也不双写。
