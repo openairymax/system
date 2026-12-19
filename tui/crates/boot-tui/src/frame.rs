@@ -789,20 +789,31 @@ impl App {
 
     /// 面板内的按键：上下选、回车执行、Esc 或 F1 关闭。
     fn on_menu(&mut self, action: Action) {
+        if !self.menu_step(action) {
+            return;
+        }
+        self.grid.touch_all();
+    }
+
+    /// 面板按键的落点；未命中的动作不改面板也不标脏。
+    fn menu_step(&mut self, action: Action) -> bool {
         match action {
             Action::Cancel | Action::Menu | Action::Quit => self.palette.close(),
             Action::Up => self.palette.up(),
             Action::Down => self.palette.down(),
-            Action::Enter => {
-                let chosen = self.palette.chosen();
-                self.palette.close();
-                if let Some(command) = chosen {
-                    self.perform(command.action());
-                }
-            }
-            _ => return,
+            Action::Enter => self.commit_menu(),
+            _ => return false,
         }
-        self.grid.touch_all();
+        true
+    }
+
+    /// 面板确认：先收起面板，再把选中的动作交给统一执行路径。
+    fn commit_menu(&mut self) {
+        let chosen = self.palette.chosen();
+        self.palette.close();
+        if let Some(command) = chosen {
+            self.perform(command.action());
+        }
     }
 
     /// 执行一个动作；直接按键与面板选中走同一条路径。
@@ -871,13 +882,26 @@ impl App {
             return;
         }
         let area = Layout::of(cols, rows);
-        self.grid.fill_row(area.head.y, self.theme.bar);
+        self.paint_head(&area);
+        self.paint_body(&area);
+        self.paint_foot(&area);
+    }
+
+    /// 顶栏底色加标题。
+    fn paint_head(&mut self, area: &Layout) {
+        let head = area.head;
+        let style = self.theme.bar;
+        self.grid.fill_row(head.y, style);
         self.grid.put(
-            area.head.x + 1,
-            area.head.y,
-            clip_cols(TITLE, area.head.w.saturating_sub(1)),
-            self.theme.bar,
+            head.x + 1,
+            head.y,
+            clip_cols(TITLE, head.w.saturating_sub(1)),
+            style,
         );
+    }
+
+    /// 正文流与压在其上的面板、确认框与输入行。
+    fn paint_body(&mut self, area: &Layout) {
         // 输入行压在正文最后一行：先为它留出一行，最新一条话语才不会被盖住。
         let banner = self.edit.is_open() as u16;
         self.paint_lines(area.body, area.body.h.saturating_sub(banner));
@@ -890,6 +914,10 @@ impl App {
         if self.edit.is_open() && area.body.h > 1 {
             self.paint_edit(area.body);
         }
+    }
+
+    /// 状态栏：先铺底色，再写入降级词与键位提示。
+    fn paint_foot(&mut self, area: &Layout) {
         if area.foot.is_empty() {
             return;
         }
