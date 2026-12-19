@@ -52,6 +52,7 @@ pub enum Effect {
 }
 
 /// 会话错误；全部由调用方的帧触发，不做静默纠正。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessError {
     /// 会话标识为空。
@@ -68,17 +69,27 @@ pub enum SessError {
     Index,
 }
 
+/// 错误说明；顺序由下方编译期断言钉死。
+const SESS_TEXTS: [(SessError, &str); 6] = [
+    (SessError::Empty, "会话标识为空"),
+    (SessError::Closed, "会话已关闭"),
+    (SessError::Foreign, "会话标识不匹配"),
+    (SessError::Shape, "消息字段与类别不符"),
+    (SessError::Key, "按键不是单个 ASCII 字母"),
+    (SessError::Index, "候选下标越界"),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < SESS_TEXTS.len() {
+        assert!(SESS_TEXTS[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 impl fmt::Display for SessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Empty => "会话标识为空",
-            Self::Closed => "会话已关闭",
-            Self::Foreign => "会话标识不匹配",
-            Self::Shape => "消息字段与类别不符",
-            Self::Key => "按键不是单个 ASCII 字母",
-            Self::Index => "候选下标越界",
-        };
-        f.write_str(text)
+        f.write_str(SESS_TEXTS[*self as usize].1)
     }
 }
 

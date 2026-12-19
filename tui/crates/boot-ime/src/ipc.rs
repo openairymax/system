@@ -41,6 +41,7 @@ const _: () = assert!(SLOW_MS < RECOVER_MS);
 const _: () = assert!(REPLAY > 0);
 
 /// 六种消息；`msg` 字段即这里的判别名。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Msg {
     /// 建立会话并声明词典版本。
@@ -60,16 +61,27 @@ pub enum Msg {
 impl Msg {
     /// 线格式里的稳定名字。
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Key => "key",
-            Self::Select => "select",
-            Self::Commit => "commit",
-            Self::Reset => "reset",
-            Self::Close => "close",
-        }
+        MSG_NAMES[self as usize].1
     }
 }
+
+/// 线格式名字；顺序由下方编译期断言钉死。
+const MSG_NAMES: [(Msg, &str); 6] = [
+    (Msg::Open, "open"),
+    (Msg::Key, "key"),
+    (Msg::Select, "select"),
+    (Msg::Commit, "commit"),
+    (Msg::Reset, "reset"),
+    (Msg::Close, "close"),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < MSG_NAMES.len() {
+        assert!(MSG_NAMES[n].0 as usize == n);
+        n += 1;
+    }
+};
 
 /// 一条消息；`key` 与 `index` 只在对应用途上出现。
 #[derive(Clone, Debug, Eq, PartialEq)]

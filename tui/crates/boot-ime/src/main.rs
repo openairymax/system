@@ -60,12 +60,16 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<(), String> {
-        match arg {
-            "--socket" => self.socket = path(args, arg)?,
-            "--dict" => self.dict = path(args, arg)?,
-            "-h" | "--help" => self.help = true,
+        let slot = match arg {
+            "--socket" => &mut self.socket,
+            "--dict" => &mut self.dict,
+            "-h" | "--help" => {
+                self.help = true;
+                return Ok(());
+            }
             other => return Err(format!("未知参数: {other}")),
-        }
+        };
+        *slot = path(args, arg)?;
         Ok(())
     }
 }

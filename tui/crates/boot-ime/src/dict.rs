@@ -371,6 +371,11 @@ fn check(py: &[u8], text: &[u8]) -> Result<(), BuildError> {
     if py.len() > FIELD_MAX || text.len() > FIELD_MAX {
         return Err(BuildError::Long);
     }
+    well_formed(py, text)
+}
+
+/// 拼音须为小写 ASCII，文本不得含 NUL。
+fn well_formed(py: &[u8], text: &[u8]) -> Result<(), BuildError> {
     if !py.iter().all(u8::is_ascii_lowercase) || text.contains(&0) {
         return Err(BuildError::Field);
     }

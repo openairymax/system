@@ -107,6 +107,11 @@ fn scan(dir: &Path, rule: &Rule, action: &str) -> Result<Option<Entry>, Refusal>
     if !dir_ok(dir, rule)? {
         return Ok(None);
     }
+    walk(dir, rule, action)
+}
+
+/// 逐个条目校验并收下命中目标动作的条目。
+fn walk(dir: &Path, rule: &Rule, action: &str) -> Result<Option<Entry>, Refusal> {
     let mut found = None;
     for item in entries(dir)? {
         visit(&entry_path(item)?, rule, action, &mut found)?;

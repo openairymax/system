@@ -339,6 +339,13 @@ impl IpcError {
             Self::Eof => Some("对端已关闭"),
             Self::Foreign => Some("会话标识不匹配"),
             Self::Stale => Some("序号未递增"),
+            other => other.phase_text(),
+        }
+    }
+
+    /// 会话关闭与阶段不符的说明；其余变体不属于本类。
+    fn phase_text(&self) -> Option<&'static str> {
+        match self {
             Self::Phase => Some("请求与当前阶段不符"),
             Self::Closed => Some("会话已关闭"),
             _ => None,

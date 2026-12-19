@@ -149,16 +149,27 @@ impl Mark {
     }
 }
 
+/// 结论与写法的对照表；顺序由下方编译期断言钉死。
+const WORDS: [(State, &str); 6] = [
+    (State::NoDevice, "无设备"),
+    (State::NoFirmware, "缺固件"),
+    (State::NoCarrier, "无载波"),
+    (State::NoSsid, "未关联"),
+    (State::DhcpTimeout, "地址超时"),
+    (State::Ready, "就绪"),
+];
+
+const _: () = {
+    let mut n = 0;
+    while n < WORDS.len() {
+        assert!(WORDS[n].0 as usize == n);
+        n += 1;
+    }
+};
+
 /// 结论的中文写法。
 fn state_word(state: State) -> &'static str {
-    match state {
-        State::NoDevice => "无设备",
-        State::NoFirmware => "缺固件",
-        State::NoCarrier => "无载波",
-        State::NoSsid => "未关联",
-        State::DhcpTimeout => "地址超时",
-        State::Ready => "就绪",
-    }
+    WORDS[state as usize].1
 }
 
 /// 该层是否通过、失败或未走到。
