@@ -217,7 +217,7 @@ impl VoiceSource {
         let session = self.core.session.clone();
         let frame = Frame::new(session.clone(), seq, request);
         let link = self.core.link().ok_or(State::Slow)?;
-        let answer = roundtrip(link, wait, &frame, &session)?;
+        let answer = roundtrip(link, wait, &frame, &session, seq)?;
         self.core.settle(seq);
         Ok(answer)
     }
@@ -283,11 +283,12 @@ fn roundtrip(
     wait: Duration,
     frame: &Frame,
     session: &str,
+    seq: u64,
 ) -> Result<Answer, State> {
     link.wait(wait).map_err(grade)?;
     send(link, frame)?;
     let answer = take(link)?;
-    matched(answer, session, frame.seq)
+    matched(answer, session, seq)
 }
 
 /// 应答必须回到本次会话与本次序号，否则按超时处理。
