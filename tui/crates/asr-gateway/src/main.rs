@@ -58,17 +58,11 @@ impl Options {
 
     /// 落一个参数；取值缺失或越界都由被调用的解析器报错。
     fn apply<I: Iterator<Item = String>>(&mut self, arg: &str, args: &mut I) -> Result<(), String> {
-        match arg {
-            "-h" | "--help" => {
-                self.help = true;
-                return Ok(());
-            }
-            _ => {}
-        }
-        if self.apply_path(arg, args)? {
+        if matches!(arg, "-h" | "--help") {
+            self.help = true;
             return Ok(());
         }
-        if self.apply_value(arg, args)? {
+        if self.apply_path(arg, args)? || self.apply_value(arg, args)? {
             return Ok(());
         }
         Err(format!("未知参数: {arg}"))
@@ -80,10 +74,14 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<bool, String> {
-        match arg {
-            "--seconds" => self.seconds = parse_seconds(&value(args, arg)?)?,
-            "--pcm" => self.pcm = value(args, arg)?,
+        let text = match arg {
+            "--seconds" | "--pcm" => value(args, arg)?,
             _ => return Ok(false),
+        };
+        if arg == "--seconds" {
+            self.seconds = parse_seconds(&text)?;
+        } else {
+            self.pcm = text;
         }
         Ok(true)
     }

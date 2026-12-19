@@ -22,13 +22,11 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(test)]
-use std::path::PathBuf;
 
 /// 批准文件目录；由安装脚本或 root 手工投放。
 pub const DIR: &str = "/etc/airymaxos/system/tui/approvals.d";
@@ -110,27 +108,39 @@ fn scan(dir: &Path, rule: &Rule, action: &str) -> Result<Option<Entry>, Refusal>
         return Ok(None);
     }
     let mut found = None;
-    for item in fs::read_dir(dir).map_err(|_| Refusal::Insecure)? {
-        visit(
-            &item.map_err(|_| Refusal::Insecure)?.path(),
-            rule,
-            action,
-            &mut found,
-        )?;
+    for item in entries(dir)? {
+        visit(&entry_path(item)?, rule, action, &mut found)?;
     }
     Ok(found)
 }
 
+/// 打开批准目录；读不了即不可信。
+fn entries(dir: &Path) -> Result<fs::ReadDir, Refusal> {
+    fs::read_dir(dir).map_err(|_| Refusal::Insecure)
+}
+
+/// 取单个条目的路径；目录读取中途失败同样判不可信。
+fn entry_path(item: io::Result<fs::DirEntry>) -> Result<PathBuf, Refusal> {
+    item.map_err(|_| Refusal::Insecure)
+        .map(|entry| entry.path())
+}
+
 /// 校验单个条目，并在名字对上动作时解析出条目内容。
 fn visit(path: &Path, rule: &Rule, action: &str, found: &mut Option<Entry>) -> Result<(), Refusal> {
-    let name = file_name(path)?;
-    if !name.ends_with(".conf") || !file_ok(path, rule)? {
-        return Err(Refusal::Insecure);
-    }
+    let name = checked_name(path, rule)?;
     if name == format!("{action}.conf") {
         *found = Some(load(path)?);
     }
     Ok(())
+}
+
+/// 条目必须是 `.conf` 且整条链可信。
+fn checked_name(path: &Path, rule: &Rule) -> Result<String, Refusal> {
+    let name = file_name(path)?;
+    if !name.ends_with(".conf") || !file_ok(path, rule)? {
+        return Err(Refusal::Insecure);
+    }
+    Ok(name)
 }
 
 /// 目录必须存在且可信；不存在返回 `Ok(false)`（尚无批准）。
@@ -197,10 +207,21 @@ fn fill(entry: &mut Entry, line: &str) -> Result<(), Refusal> {
     let (key, value) = line.split_once('=').ok_or(Refusal::Insecure)?;
     let value = value.trim();
     match key.trim() {
-        "match" => entry.digest = match_of(value)?,
-        "expires" => entry.expires = Some(value.parse().map_err(|_| Refusal::Insecure)?),
-        _ => return Err(Refusal::Insecure),
+        "match" => set_digest(entry, value),
+        "expires" => set_expiry(entry, value),
+        _ => Err(Refusal::Insecure),
     }
+}
+
+/// 写入摘要字段。
+fn set_digest(entry: &mut Entry, value: &str) -> Result<(), Refusal> {
+    entry.digest = match_of(value)?;
+    Ok(())
+}
+
+/// 写入过期时刻字段。
+fn set_expiry(entry: &mut Entry, value: &str) -> Result<(), Refusal> {
+    entry.expires = Some(value.parse().map_err(|_| Refusal::Insecure)?);
     Ok(())
 }
 

@@ -281,11 +281,14 @@ pub fn read_frame<R: BufRead>(source: &mut R) -> Result<Frame, IpcError> {
     Read::take(source, MAX_FRAME as u64 + 2)
         .read_until(b'\n', &mut bytes)
         .map_err(IpcError::Io)?;
-    match bytes.len() {
-        0 => Err(IpcError::Eof),
-        n if n > MAX_FRAME + 1 => Err(IpcError::Long),
-        _ => Frame::parse(core::str::from_utf8(&bytes).map_err(|_| IpcError::Json)?),
+    if bytes.is_empty() {
+        return Err(IpcError::Eof);
     }
+    if bytes.len() > MAX_FRAME + 1 {
+        return Err(IpcError::Long);
+    }
+    let text = core::str::from_utf8(&bytes).map_err(|_| IpcError::Json)?;
+    Frame::parse(text)
 }
 
 /// 写一行应答并立即刷新。

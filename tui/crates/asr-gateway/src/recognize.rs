@@ -136,11 +136,17 @@ fn read_header(reader: &mut Reader<'_>) -> Result<usize, AsrError> {
     if reader.u16()? != VERSION {
         return Err(AsrError::Field);
     }
+    count_of(reader)
+}
+
+/// 读条目数；零条目不是合法模板库。
+fn count_of(reader: &mut Reader<'_>) -> Result<usize, AsrError> {
     let count = usize::from(reader.u16()?);
     if count == 0 {
-        return Err(AsrError::Field);
+        Err(AsrError::Field)
+    } else {
+        Ok(count)
     }
-    Ok(count)
 }
 
 /// 读一条模板：长度、UTF-8 文本、维度与形状字节。

@@ -40,15 +40,21 @@ impl Pulse {
 pub fn decode(raw: &[u8]) -> Result<Pulse, AsrError> {
     check_riff(raw)?;
     let chunks = scan_chunks(raw)?;
-    let (tag, channels, rate, bits) = chunks.format.ok_or(AsrError::Field)?;
-    if !valid_format((tag, channels, rate, bits)) {
-        return Err(AsrError::Field);
-    }
-    let data = chunks.data.ok_or(AsrError::Field)?;
+    let (rate, data) = layout(&chunks)?;
     Ok(Pulse {
         samples: samples_of(data)?,
         rate,
     })
+}
+
+/// 校验格式块并取出采样率与 `data`；缺失或不支持都判非法。
+fn layout<'a>(chunks: &Chunks<'a>) -> Result<(u32, &'a [u8]), AsrError> {
+    let format = chunks.format.ok_or(AsrError::Field)?;
+    if !valid_format(format) {
+        return Err(AsrError::Field);
+    }
+    let data = chunks.data.ok_or(AsrError::Field)?;
+    Ok((format.2, data))
 }
 
 /// 只认工程产出的 16 位单声道 PCM 格式。
