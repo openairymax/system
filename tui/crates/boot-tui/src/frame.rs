@@ -73,6 +73,29 @@ const FOOT_SLOW: &str = "render=slow · q 退出";
 /// 终端小于最小尺寸时的单行提示。
 const SMALL: &str = "终端过小（最小 40×12），请调整窗口后按 F5";
 
+/// 面板按键落点表：关闭、上移与下移直接落到面板方法。
+const PANEL_KEYS: [(Action, fn(&mut Palette)); 5] = [
+    (Action::Cancel, Palette::close),
+    (Action::Menu, Palette::close),
+    (Action::Quit, Palette::close),
+    (Action::Up, Palette::up),
+    (Action::Down, Palette::down),
+];
+
+/// 会话动作落点表：重绘与语音切换落到会话方法。
+const APPLY_ACTS: [(Action, fn(&mut App)); 2] = [
+    (Action::Redraw, App::repaint),
+    (Action::Voice, App::toggle_voice),
+];
+
+/// 回看动作与滚动方法对照表。
+const SCROLL_ACTS: [(Action, fn(&mut Scroll)); 4] = [
+    (Action::PageUp, Scroll::page_up),
+    (Action::PageDown, Scroll::page_dn),
+    (Action::Top, Scroll::home),
+    (Action::Bottom, Scroll::tail),
+];
+
 /// 挂起中的执行确认：模态对话框与它将要提交的请求。
 struct Confirm {
     dialog: Dialog,
@@ -797,13 +820,17 @@ impl App {
 
     /// 面板按键的落点；未命中的动作不改面板也不标脏。
     fn menu_step(&mut self, action: Action) -> bool {
-        match action {
-            Action::Cancel | Action::Menu | Action::Quit => self.palette.close(),
-            Action::Up => self.palette.up(),
-            Action::Down => self.palette.down(),
-            Action::Enter => self.commit_menu(),
-            _ => return false,
+        if action == Action::Enter {
+            self.commit_menu();
+            return true;
         }
+        let Some(act) = PANEL_KEYS
+            .iter()
+            .find_map(|&(want, act)| (want == action).then_some(act))
+        else {
+            return false;
+        };
+        act(&mut self.palette);
         true
     }
 
@@ -832,13 +859,21 @@ impl App {
 
     /// 执行不改变回看位置的会话动作。
     fn apply(&mut self, action: Action) {
-        match action {
-            Action::Quit | Action::Cancel => self.quit = true,
-            Action::Redraw => self.repaint(),
-            Action::Menu => self.palette.toggle(),
-            Action::Voice => self.toggle_voice(),
-            _ => {}
+        if matches!(action, Action::Quit | Action::Cancel) {
+            self.quit = true;
+            return;
         }
+        if action == Action::Menu {
+            self.palette.toggle();
+            return;
+        }
+        let Some(act) = APPLY_ACTS
+            .iter()
+            .find_map(|&(want, act)| (want == action).then_some(act))
+        else {
+            return;
+        };
+        act(self);
     }
 
     /// 整屏重画：版面清空交给下一帧，绘制器丢掉脏行记录。
@@ -849,13 +884,13 @@ impl App {
 
     /// 回看动作；只有上下页与首尾四键到这里，其余动作原样忽略。
     fn scroll_to(&mut self, action: Action) {
-        match action {
-            Action::PageUp => self.scroll.page_up(),
-            Action::PageDown => self.scroll.page_dn(),
-            Action::Top => self.scroll.home(),
-            Action::Bottom => self.scroll.tail(),
-            _ => return,
-        }
+        let Some(act) = SCROLL_ACTS
+            .iter()
+            .find_map(|&(want, act)| (want == action).then_some(act))
+        else {
+            return;
+        };
+        act(&mut self.scroll);
         self.grid.touch_all();
     }
 
@@ -1121,20 +1156,26 @@ fn render_answer(action: &str, answered: &Answered) -> String {
     }
     lines.push(head);
     lines.push(format!("建议 {}", answered.advice));
-    if let Some(reason) = &answered.reason {
-        lines.push(format!("原因 {reason}"));
-    }
-    if let Some(name) = &answered.approval {
-        lines.push(format!("审批 {name}"));
-    }
-    let out = clip(&answered.stdout, answered.stdout_cut);
-    if !out.is_empty() {
-        lines.push(format!("输出：\n{}", indent(&out)));
-    }
-    let err = clip(&answered.stderr, answered.stderr_cut);
-    if !err.is_empty() {
-        lines.push(format!("错误：\n{}", indent(&err)));
-    }
+    lines.extend(
+        answered
+            .reason
+            .as_deref()
+            .map(|reason| format!("原因 {reason}")),
+    );
+    lines.extend(
+        answered
+            .approval
+            .as_deref()
+            .map(|name| format!("审批 {name}")),
+    );
+    let mut push = |label: &str, text: &str, cut: bool| {
+        let body = clip(text, cut);
+        if !body.is_empty() {
+            lines.push(format!("{label}：\n{}", indent(&body)));
+        }
+    };
+    push("输出", &answered.stdout, answered.stdout_cut);
+    push("错误", &answered.stderr, answered.stderr_cut);
     lines.join("\n")
 }
 

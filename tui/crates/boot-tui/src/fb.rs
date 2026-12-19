@@ -20,7 +20,6 @@
 
 //! `/dev/fb0` 直写与内嵌位图字形的绘制。
 
-use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::io::AsRawFd;
@@ -123,16 +122,16 @@ impl Screen {
 
     /// 画出脏行并返回写出的行数；与上一帧同内容的行不重复写。
     pub fn paint(&mut self, back: &mut CellGrid) -> usize {
-        if back.cols() != self.cols || back.rows() != self.rows {
+        if (back.cols(), back.rows()) != (self.cols, self.rows) {
             return 0;
         }
         let force = back.take_force();
         let mut painted = 0;
         for y in 0..self.rows {
-            match self.paint_row(back, y, force) {
-                Some(done) => painted += usize::from(done),
-                None => return painted,
-            }
+            let Some(done) = self.paint_row(back, y, force) else {
+                return painted;
+            };
+            painted += usize::from(done);
         }
         self.full = false;
         painted
@@ -370,11 +369,16 @@ fn seek(cp: u32, count: usize) -> Option<&'static [u8]> {
     while lo < hi {
         let mid = (lo + hi) / 2;
         let start = HEAD + mid * REC_BYTES;
-        let key = key_at(start)?;
-        match key.cmp(&cp) {
-            Ordering::Equal => return Some(&ATLAS[start + CP_BYTES..start + REC_BYTES]),
-            Ordering::Less => lo = mid + 1,
-            Ordering::Greater => hi = mid,
+        let Some(key) = key_at(start) else {
+            return None;
+        };
+        if key == cp {
+            return Some(&ATLAS[start + CP_BYTES..start + REC_BYTES]);
+        }
+        if key < cp {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
     None

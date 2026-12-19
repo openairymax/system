@@ -64,12 +64,12 @@ impl Term {
             tv_sec: i64::from(wait_ms / 1000),
             tv_nsec: i64::from(wait_ms % 1000) * 1_000_000,
         });
-        let ready = match poll(&mut fds, timeout.as_ref()) {
-            Ok(ready) => ready,
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) => {}
             Err(Errno::INTR) => return Ok(false),
             Err(_) => return Err(lost()),
-        };
-        Ok(ready > 0 && fds[0].revents().contains(PollFlags::IN))
+        }
+        Ok(fds[0].revents().contains(PollFlags::IN))
     }
 
     /// 读取当前可用字节；读面非阻塞，无数据时返回 0，不阻塞。

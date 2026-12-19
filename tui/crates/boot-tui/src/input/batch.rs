@@ -173,14 +173,14 @@ impl Batch {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(Pull::Eof);
         };
-        let got = (&mut **reader)
+        (&mut **reader)
             .take((MAX_LINE + 1) as u64)
             .read_until(b'\n', &mut raw)
             .map_err(|_| Refusal::internal("batch.read"))?;
-        if got == 0 {
+        if raw.is_empty() {
             return Ok(Pull::Eof);
         }
-        if raw.last() != Some(&b'\n') && raw.len() > MAX_LINE {
+        if raw.get(MAX_LINE).is_some_and(|byte| *byte != b'\n') {
             self.skip()?;
             return Ok(Pull::Oversize);
         }
@@ -193,22 +193,20 @@ impl Batch {
             return Ok(());
         };
         loop {
-            let (len, newline) = {
-                let buf = reader
-                    .fill_buf()
-                    .map_err(|_| Refusal::internal("batch.read"))?;
-                if buf.is_empty() {
+            let buf = reader
+                .fill_buf()
+                .map_err(|_| Refusal::internal("batch.read"))?;
+            let len = buf.len();
+            let newline = buf.iter().position(|byte| *byte == b'\n');
+            let Some(at) = newline else {
+                if len == 0 {
                     return Ok(());
                 }
-                (buf.len(), buf.iter().position(|byte| *byte == b'\n'))
+                reader.consume(len);
+                continue;
             };
-            match newline {
-                Some(at) => {
-                    reader.consume(at + 1);
-                    return Ok(());
-                }
-                None => reader.consume(len),
-            }
+            reader.consume(at + 1);
+            return Ok(());
         }
     }
 
