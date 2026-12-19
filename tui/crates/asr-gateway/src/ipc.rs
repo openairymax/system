@@ -419,15 +419,21 @@ impl Session {
     /// 应用一条请求；序号在成功处理后才前移，失败可原样重试。
     pub fn apply(&mut self, frame: &Frame) -> Result<Step, IpcError> {
         self.guard(frame)?;
-        let step = match frame.request {
-            Request::Open => Step::Reply(self.opening()),
-            Request::Start => Step::Reply(self.start()),
-            Request::Stop => self.stop(frame.seq)?,
-            Request::Cancel => Step::Reply(self.cancel()),
-            Request::Close => Step::Reply(self.close()),
-        };
+        let step = self.dispatch(frame)?;
         self.last = frame.seq;
         Ok(step)
+    }
+
+    /// 分派一条已通过前置校验的请求；`stop` 需要采集，直接交回。
+    fn dispatch(&mut self, frame: &Frame) -> Result<Step, IpcError> {
+        let reply = match frame.request {
+            Request::Open => self.opening(),
+            Request::Start => self.start(),
+            Request::Stop => return self.stop(frame.seq),
+            Request::Cancel => self.cancel(),
+            Request::Close => self.close(),
+        };
+        Ok(Step::Reply(reply))
     }
 
     /// 交回采集与识别的结果；`seq` 必须是触发采集的那条 `stop`。
@@ -570,28 +576,35 @@ impl Rep {
     /// 线格式到应答；结果字段重新走一遍构造校验，不信任对端。
     fn into_answer(self) -> Result<Answer, IpcError> {
         let (session, seq, reply) = match self {
-            Self::Ready { session, seq } => (session, seq, Reply::Ready),
+            Self::Ready { session, seq } => (session, seq, Ok(Reply::Ready)),
             Self::Result {
                 session,
                 seq,
                 text,
                 confidence,
                 audio,
-            } => (session, seq, Reply::Result(item(text, confidence, audio)?)),
+            } => (session, seq, result_of(text, confidence, audio)),
             Self::Fail {
                 session,
                 seq,
                 status,
                 detail,
-            } => {
-                let status = Availability::from_status(&status).ok_or(IpcError::Field)?;
-                let fail = Failure::new(status, detail)?;
-                (session, seq, Reply::Fail(fail))
-            }
-            Self::Closed { session, seq } => (session, seq, Reply::Closed),
+            } => (session, seq, fail_of(status, detail)),
+            Self::Closed { session, seq } => (session, seq, Ok(Reply::Closed)),
         };
-        Ok(Answer::new(session, seq, reply))
+        Ok(Answer::new(session, seq, reply?))
     }
+}
+
+/// 重建识别结果应答；字段不合法即判协议错误。
+fn result_of(text: String, confidence: f32, audio: AudioWire) -> Result<Reply, IpcError> {
+    Ok(Reply::Result(item(text, confidence, audio)?))
+}
+
+/// 重建失败应答；状态只允许三种降级取值。
+fn fail_of(status: String, detail: String) -> Result<Reply, IpcError> {
+    let status = Availability::from_status(&status).ok_or(IpcError::Field)?;
+    Ok(Reply::Fail(Failure::new(status, detail)?))
 }
 
 /// 音频引用的线格式；与接口册 §3.2 的三个字段一一对应。

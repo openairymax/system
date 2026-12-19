@@ -94,12 +94,13 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<bool, String> {
-        match arg {
-            "--socket" => self.socket = PathBuf::from(value(args, arg)?),
-            "--model-dir" => self.model_dir = PathBuf::from(value(args, arg)?),
-            "--device" => self.device = PathBuf::from(value(args, arg)?),
+        let slot = match arg {
+            "--socket" => &mut self.socket,
+            "--model-dir" => &mut self.model_dir,
+            "--device" => &mut self.device,
             _ => return Ok(false),
-        }
+        };
+        *slot = PathBuf::from(value(args, arg)?);
         Ok(true)
     }
 }

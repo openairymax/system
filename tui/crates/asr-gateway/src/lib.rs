@@ -33,6 +33,7 @@ pub use lease::Lease;
 
 /// 网关错误；每一种都对应状态栏上的确定取值。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
 pub enum AsrError {
     /// 清单或模型文件读不出来；表现为 `asr=unavailable`。
     Io,
@@ -58,6 +59,29 @@ pub enum AsrError {
     Busy,
 }
 
+/// 网关错误与稳定说明的对照表；顺序由下方编译期断言钉死。
+const TEXTS: [(AsrError, &str); 11] = [
+    (AsrError::Io, "清单或模型不可读"),
+    (AsrError::Json, "清单或模型不可读"),
+    (AsrError::Field, "清单字段取值非法"),
+    (AsrError::Size, "模型与清单不符"),
+    (AsrError::Digest, "模型与清单不符"),
+    (AsrError::Empty, "识别结果为空"),
+    (AsrError::NoModel, "模型不可用"),
+    (AsrError::Device, "录音设备不可用"),
+    (AsrError::Capture, "语音采集失败"),
+    (AsrError::Socket, "本地套接字不可用"),
+    (AsrError::Busy, "录音设备忙"),
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < TEXTS.len() {
+        assert!(TEXTS[i].0 as usize == i);
+        i += 1;
+    }
+};
+
 impl AsrError {
     /// 状态栏取值；降级状态的唯一来源，各处不得自造字符串。
     pub fn availability(&self) -> Availability {
@@ -68,37 +92,15 @@ impl AsrError {
         }
     }
 
-    /// 清单与模型类失败的稳定说明；其余变体返回 `None`。
-    fn model_text(&self) -> Option<&'static str> {
-        match self {
-            Self::Io | Self::Json => Some("清单或模型不可读"),
-            Self::Field => Some("清单字段取值非法"),
-            Self::Size | Self::Digest => Some("模型与清单不符"),
-            _ => None,
-        }
-    }
-
-    /// 运行期失败的稳定说明；清单与模型类变体返回 `None`。
-    fn runtime_text(&self) -> Option<&'static str> {
-        match self {
-            Self::Empty => Some("识别结果为空"),
-            Self::NoModel => Some("模型不可用"),
-            Self::Device => Some("录音设备不可用"),
-            Self::Capture => Some("语音采集失败"),
-            Self::Socket => Some("本地套接字不可用"),
-            Self::Busy => Some("录音设备忙"),
-            _ => None,
-        }
+    /// 稳定说明；与错误一一对应，各处不得自造字符串。
+    fn text(self) -> &'static str {
+        TEXTS[self as usize].1
     }
 }
 
 impl fmt::Display for AsrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = self
-            .model_text()
-            .or_else(|| self.runtime_text())
-            .unwrap_or("语音不可用");
-        f.write_str(text)
+        f.write_str(self.text())
     }
 }
 

@@ -20,6 +20,7 @@
 //! 批准文件校验：目录扫描、属主与写位、摘要匹配与有效期。
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -136,20 +137,33 @@ fn visit(path: &Path, rule: &Rule, action: &str, found: &mut Option<Entry>) -> R
 fn dir_ok(dir: &Path, rule: &Rule) -> Result<bool, Refusal> {
     let meta = match fs::symlink_metadata(dir) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(Refusal::Insecure),
+        Err(err) => return missing_or(&err),
     };
-    let trust = meta.is_dir() && meta.uid() == rule.owner && meta.mode() & 0o022 == 0;
-    if !trust {
-        return Err(Refusal::Insecure);
+    if meta.is_dir() && owned(&meta, rule) {
+        Ok(true)
+    } else {
+        Err(Refusal::Insecure)
     }
-    Ok(true)
+}
+
+/// 元数据取不到：不存在视为尚无批准，其余都判不可信。
+fn missing_or(err: &io::Error) -> Result<bool, Refusal> {
+    if err.kind() == io::ErrorKind::NotFound {
+        Ok(false)
+    } else {
+        Err(Refusal::Insecure)
+    }
 }
 
 /// 单个条目必须是普通文件、约定属主、且 group/other 无写位。
 fn file_ok(path: &Path, rule: &Rule) -> Result<bool, Refusal> {
     let meta = fs::symlink_metadata(path).map_err(|_| Refusal::Insecure)?;
-    Ok(meta.is_file() && meta.uid() == rule.owner && meta.mode() & 0o022 == 0)
+    Ok(meta.is_file() && owned(&meta, rule))
+}
+
+/// 属主与写位判定；目录与文件共用同一口径。
+fn owned(meta: &fs::Metadata, rule: &Rule) -> bool {
+    meta.uid() == rule.owner && meta.mode() & 0o022 == 0
 }
 
 /// 取文件名的 UTF-8 形式；非 UTF-8 名字无法与动作对上，按不可信处理。

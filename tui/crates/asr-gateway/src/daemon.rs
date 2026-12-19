@@ -129,29 +129,34 @@ fn prepare(
     seconds: u32,
     socket: &Path,
 ) -> (Option<AsrError>, Option<Lease>, Option<Arc<Shared>>) {
-    let model = match Model::open(&model_dir.join(MANIFEST), &model_dir.join(MODEL)) {
-        Ok(model) => model,
-        Err(error) => return (Some(error), None, None),
-    };
-    let bank = match open_bank(&model) {
-        Ok(bank) => bank,
-        Err(error) => return (Some(error), None, None),
-    };
-    let lease = match Lease::claim(device) {
-        Ok(lease) => lease,
-        Err(error) => return (Some(error), None, None),
-    };
-    let audio_dir = socket
+    match acquire(model_dir, device) {
+        Ok((bank, lease)) => {
+            let shared = Shared {
+                bank,
+                pcm: pcm.to_owned(),
+                seconds,
+                audio_dir: audio_dir(socket),
+                serial: AtomicU64::new(0),
+            };
+            (None, Some(lease), Some(Arc::new(shared)))
+        }
+        Err(error) => (Some(error), None, None),
+    }
+}
+
+/// 依次校验模型、模板库与设备租约；任一失败即止并保留原因。
+fn acquire(model_dir: &Path, device: &Path) -> Result<(Bank, Lease), AsrError> {
+    let model = Model::open(&model_dir.join(MANIFEST), &model_dir.join(MODEL))?;
+    let bank = open_bank(&model)?;
+    let lease = Lease::claim(device)?;
+    Ok((bank, lease))
+}
+
+/// 采集产物与套接字同目录；套接字没有父目录时落到当前目录。
+fn audio_dir(socket: &Path) -> PathBuf {
+    socket
         .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let shared = Shared {
-        bank,
-        pcm: pcm.to_owned(),
-        seconds,
-        audio_dir,
-        serial: AtomicU64::new(0),
-    };
-    (None, Some(lease), Some(Arc::new(shared)))
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 /// 一条连接：首帧必须是 `open`，其后按会话状态机应答。
@@ -232,24 +237,24 @@ fn next_frame(reader: &mut impl BufRead) -> Option<Frame> {
 fn respond(session: &mut Session, frame: &Frame, shared: Option<&Shared>) -> Option<Answer> {
     match session.apply(frame) {
         Ok(Step::Reply(reply)) => Some(Answer::new(frame.session(), frame.seq(), reply)),
-        Ok(Step::Capture) => {
-            let heard = match shared {
-                Some(shared) => shared.record(),
-                None => Err(AsrError::NoModel),
-            };
-            match session.submit(frame.seq(), heard) {
-                Ok(reply) => Some(Answer::new(frame.session(), frame.seq(), reply)),
-                Err(error) => {
-                    eprintln!("AIRYMAX-ASR proto error={error}");
-                    None
-                }
-            }
-        }
-        Err(error) => {
-            eprintln!("AIRYMAX-ASR proto error={error}");
-            None
-        }
+        Ok(Step::Capture) => captured(session, frame, shared),
+        Err(error) => proto_fail(error),
     }
+}
+
+/// 采集、识别并把结果交回会话；门禁不就绪时直接按模型缺失回答。
+fn captured(session: &mut Session, frame: &Frame, shared: Option<&Shared>) -> Option<Answer> {
+    let heard = shared.map_or(Err(AsrError::NoModel), Shared::record);
+    match session.submit(frame.seq(), heard) {
+        Ok(reply) => Some(Answer::new(frame.session(), frame.seq(), reply)),
+        Err(error) => proto_fail(error),
+    }
+}
+
+/// 协议错误留一行并结束本条连接。
+fn proto_fail(error: IpcError) -> Option<Answer> {
+    eprintln!("AIRYMAX-ASR proto error={error}");
+    None
 }
 
 /// 回写一帧；`closed` 之后主动断开，`false` 表示连接结束。
@@ -271,8 +276,20 @@ impl Shared {
         let path = self
             .audio_dir
             .join(format!("asr-{}-{serial}.wav", std::process::id()));
+        let bytes = self.capture(&path)?;
+        // 采集产物解不开属于采集路径的失败：报「语音采集失败」，不能沿用
+        // 模型容器的字段文案，否则用户会去查一份本来没有问题的清单。
+        let pulse = wav::decode(&bytes).map_err(|_| AsrError::Capture)?;
+        let (text, confidence) = self.bank.recognize(&pulse.samples)?;
+        let digest = format!("sha256:{}", intent::sha256::hex(&bytes));
+        let audio = AudioRef::new(path.display().to_string(), digest, pulse.duration_ms())?;
+        Transcript::new(text, confidence, audio)
+    }
+
+    /// 调用 arecord 采一段并读回字节；采集失败时清掉残留文件。
+    fn capture(&self, path: &Path) -> Result<Vec<u8>, AsrError> {
         let seconds = self.seconds.to_string();
-        let file = fs::File::create(&path).map_err(|_| AsrError::Capture)?;
+        let file = fs::File::create(path).map_err(|_| AsrError::Capture)?;
         let status = Command::new("arecord")
             .args([
                 "-q", "-t", "wav", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", &seconds, "-D",
@@ -284,17 +301,10 @@ impl Shared {
             .status()
             .map_err(|_| AsrError::Capture)?;
         if !status.success() {
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path);
             return Err(AsrError::Capture);
         }
-        let bytes = fs::read(&path).map_err(|_| AsrError::Capture)?;
-        // 采集产物解不开属于采集路径的失败：报「语音采集失败」，不能沿用
-        // 模型容器的字段文案，否则用户会去查一份本来没有问题的清单。
-        let pulse = wav::decode(&bytes).map_err(|_| AsrError::Capture)?;
-        let (text, confidence) = self.bank.recognize(&pulse.samples)?;
-        let digest = format!("sha256:{}", intent::sha256::hex(&bytes));
-        let audio = AudioRef::new(path.display().to_string(), digest, pulse.duration_ms())?;
-        Transcript::new(text, confidence, audio)
+        fs::read(path).map_err(|_| AsrError::Capture)
     }
 }
 

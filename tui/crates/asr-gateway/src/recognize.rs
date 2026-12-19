@@ -68,23 +68,28 @@ impl Bank {
     /// 识别一段样本；返回文本与置信度。
     pub fn recognize(&self, samples: &[i16]) -> Result<(String, f32), AsrError> {
         let shape = shape_of(samples)?;
-        let mut best: Option<(&Entry, f32)> = None;
-        for entry in &self.entries {
-            let distance = distance(&shape, &entry.shape);
-            let closer = match best {
-                Some((_, closest)) => distance < closest,
-                None => true,
-            };
-            if closer {
-                best = Some((entry, distance));
-            }
-        }
-        let (entry, distance) = best.ok_or(AsrError::Empty)?;
+        let (entry, distance) = nearest(&self.entries, &shape).ok_or(AsrError::Empty)?;
         if distance > MAX_DISTANCE {
             return Err(AsrError::Empty);
         }
         Ok((entry.text.clone(), (1.0 - distance).clamp(0.0, 1.0)))
     }
+}
+
+/// 取距离最近的模板；空库返回 `None`。
+fn nearest<'a>(entries: &'a [Entry], shape: &[u8; SHAPE]) -> Option<(&'a Entry, f32)> {
+    let mut best: Option<(&Entry, f32)> = None;
+    for entry in entries {
+        let distance = distance(shape, &entry.shape);
+        let closer = match best {
+            Some((_, closest)) => distance < closest,
+            None => true,
+        };
+        if closer {
+            best = Some((entry, distance));
+        }
+    }
+    best
 }
 
 /// 把样本压成 16 维形状；静音与过短样本报 `Empty`。
@@ -140,20 +145,29 @@ fn read_header(reader: &mut Reader<'_>) -> Result<usize, AsrError> {
 
 /// 读一条模板：长度、UTF-8 文本、维度与形状字节。
 fn read_entry(reader: &mut Reader<'_>) -> Result<Entry, AsrError> {
+    let text = read_text(reader)?;
+    let shape = read_shape(reader)?;
+    Ok(Entry { text, shape })
+}
+
+/// 读模板文本；长度为零或不是合法 UTF-8 都判非法。
+fn read_text(reader: &mut Reader<'_>) -> Result<String, AsrError> {
     let length = usize::from(reader.u16()?);
     if length == 0 {
         return Err(AsrError::Field);
     }
     let text = std::str::from_utf8(reader.take(length)?).map_err(|_| AsrError::Field)?;
+    Ok(text.to_owned())
+}
+
+/// 读模板形状；维度必须与采集侧一致。
+fn read_shape(reader: &mut Reader<'_>) -> Result<[u8; SHAPE], AsrError> {
     if usize::from(reader.u16()?) != SHAPE {
         return Err(AsrError::Field);
     }
     let mut shape = [0u8; SHAPE];
     shape.copy_from_slice(reader.take(SHAPE)?);
-    Ok(Entry {
-        text: text.to_owned(),
-        shape,
-    })
+    Ok(shape)
 }
 
 /// 只向前的字节读取器；越界即 `Field`。
