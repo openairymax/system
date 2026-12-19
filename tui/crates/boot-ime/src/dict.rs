@@ -109,6 +109,7 @@ impl Dictionary {
 }
 
 /// 词典读取失败的原因；任何一条都对应 `ime=no-dict`。
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoadError {
     /// 文件不足一个头。
@@ -129,19 +130,29 @@ pub enum LoadError {
     Order,
 }
 
+/// 读取失败原因与判别值的对照表；顺序由下方编译期断言钉死。
+const LOAD_REASONS: [(LoadError, &str); 8] = [
+    (LoadError::Short, "词典不足一个头"),
+    (LoadError::Magic, "词典魔数不符"),
+    (LoadError::Version, "词典版本不支持"),
+    (LoadError::Checksum, "词典 CRC32 不符"),
+    (LoadError::Bounds, "词条偏移越界"),
+    (LoadError::Text, "词条文本不合法"),
+    (LoadError::Pinyin, "词条拼音不合法"),
+    (LoadError::Order, "词条顺序不成立"),
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < LOAD_REASONS.len() {
+        assert!(LOAD_REASONS[i].0 as usize == i);
+        i += 1;
+    }
+};
+
 impl fmt::Display for LoadError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let reason = match self {
-            Self::Short => "词典不足一个头",
-            Self::Magic => "词典魔数不符",
-            Self::Version => "词典版本不支持",
-            Self::Checksum => "词典 CRC32 不符",
-            Self::Bounds => "词条偏移越界",
-            Self::Text => "词条文本不合法",
-            Self::Pinyin => "词条拼音不合法",
-            Self::Order => "词条顺序不成立",
-        };
-        out.write_str(reason)
+        out.write_str(LOAD_REASONS[*self as usize].1)
     }
 }
 

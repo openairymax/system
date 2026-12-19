@@ -209,16 +209,22 @@ fn wait_key(tty: &mut File, secs: u64, fallback: Choice) -> (Choice, &'static st
                 }
             }
             Ok(_) => {
-                let mut byte = [0u8; 1];
-                if matches!(tty.read(&mut byte), Ok(1)) {
-                    if let Some(choice) = pick::judge(byte[0]) {
-                        return (choice, "key");
-                    }
+                if let Some(choice) = read_choice(tty) {
+                    return (choice, "key");
                 }
             }
             Err(_) => return (fallback, "poll"),
         }
     }
+}
+
+/// 读一个键并判定；读不到一个字节或不是有效选择时返回 `None`。
+fn read_choice(tty: &mut File) -> Option<Choice> {
+    let mut byte = [0u8; 1];
+    if !matches!(tty.read(&mut byte), Ok(1)) {
+        return None;
+    }
+    pick::judge(byte[0])
 }
 
 /// 首屏：固定说明一次画完。

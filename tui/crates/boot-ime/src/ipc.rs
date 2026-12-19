@@ -245,18 +245,22 @@ impl Wire {
     }
 }
 
+/// 判别名与消息类别的对照表。
+const NAMES: [(&str, Msg); 6] = [
+    ("open", Msg::Open),
+    ("key", Msg::Key),
+    ("select", Msg::Select),
+    ("commit", Msg::Commit),
+    ("reset", Msg::Reset),
+    ("close", Msg::Close),
+];
+
 /// 判别名到消息类别；未知名字一律拒绝。
 fn decode(name: &str) -> Result<Msg, IpcError> {
-    let msg = match name {
-        "open" => Msg::Open,
-        "key" => Msg::Key,
-        "select" => Msg::Select,
-        "commit" => Msg::Commit,
-        "reset" => Msg::Reset,
-        "close" => Msg::Close,
-        _ => return Err(IpcError::Json),
-    };
-    Ok(msg)
+    NAMES
+        .iter()
+        .find_map(|&(label, msg)| (label == name).then_some(msg))
+        .ok_or(IpcError::Json)
 }
 
 /// 附加字段必须与消息类别一致，缺失或多余都判错。

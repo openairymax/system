@@ -121,9 +121,7 @@ impl Client {
                 self.buf.extend_from_slice(&chunk[..got]);
                 Step::More
             }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => Step::Idle,
-            Err(err) if err.kind() == ErrorKind::Interrupted => Step::More,
-            Err(_) => Step::Gone,
+            Err(err) => err_step(err.kind()),
         }
     }
 
@@ -414,6 +412,15 @@ impl InputSource for Api {
 impl Drop for Api {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// 读取错误分类：被信号打断按可继续处理，暂时无数据单独返回，其余按对端消失处理。
+fn err_step(kind: ErrorKind) -> Step {
+    match kind {
+        ErrorKind::WouldBlock => Step::Idle,
+        ErrorKind::Interrupted => Step::More,
+        _ => Step::Gone,
     }
 }
 

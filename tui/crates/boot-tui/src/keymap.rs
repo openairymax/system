@@ -87,30 +87,35 @@ fn input_chord(key: &KeyEvent) -> Option<Action> {
     }
 }
 
+/// 翻页与列表移动的键表。
+const PAGING: [(u16, Action); 6] = [
+    (KEY_PAGEUP, Action::PageUp),
+    (KEY_PAGEDOWN, Action::PageDown),
+    (KEY_HOME, Action::Top),
+    (KEY_END, Action::Bottom),
+    (KEY_UP, Action::Up),
+    (KEY_DOWN, Action::Down),
+];
+
+/// 面板与取消的键表。
+const MENU: [(u16, Action); 4] = [
+    (KEY_ESC, Action::Cancel),
+    (KEY_F1, Action::Menu),
+    (KEY_F5, Action::Redraw),
+    (KEY_ENTER, Action::Enter),
+];
+
 /// 翻页与列表移动。
 fn paging(code: u16) -> Option<Action> {
-    let action = match code {
-        KEY_PAGEUP => Action::PageUp,
-        KEY_PAGEDOWN => Action::PageDown,
-        KEY_HOME => Action::Top,
-        KEY_END => Action::Bottom,
-        KEY_UP => Action::Up,
-        KEY_DOWN => Action::Down,
-        _ => return None,
-    };
-    Some(action)
+    PAGING
+        .iter()
+        .find_map(|&(key, action)| (key == code).then_some(action))
 }
 
 /// 面板与取消。
 fn menu_key(code: u16) -> Option<Action> {
-    let action = match code {
-        KEY_ESC => Action::Cancel,
-        KEY_F1 => Action::Menu,
-        KEY_F5 => Action::Redraw,
-        KEY_ENTER => Action::Enter,
-        _ => return None,
-    };
-    Some(action)
+    MENU.iter()
+        .find_map(|&(key, action)| (key == code).then_some(action))
 }
 
 #[cfg(test)]

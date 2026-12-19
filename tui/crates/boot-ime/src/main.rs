@@ -49,21 +49,32 @@ impl Options {
         };
         let mut args = args;
         while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--socket" => {
-                    let value = args.next().ok_or("--socket 缺少路径")?;
-                    options.socket = PathBuf::from(value);
-                }
-                "--dict" => {
-                    let value = args.next().ok_or("--dict 缺少路径")?;
-                    options.dict = PathBuf::from(value);
-                }
-                "-h" | "--help" => options.help = true,
-                other => return Err(format!("未知参数: {other}")),
-            }
+            options.absorb(&arg, &mut args)?;
         }
         Ok(options)
     }
+
+    /// 应用一项参数；取路径型选项的值时缺失即报错。
+    fn absorb<I: Iterator<Item = String>>(
+        &mut self,
+        arg: &str,
+        args: &mut I,
+    ) -> Result<(), String> {
+        match arg {
+            "--socket" => self.socket = path(args, arg)?,
+            "--dict" => self.dict = path(args, arg)?,
+            "-h" | "--help" => self.help = true,
+            other => return Err(format!("未知参数: {other}")),
+        }
+        Ok(())
+    }
+}
+
+/// 取选项后紧跟的路径；缺失时报出对应选项名。
+fn path<I: Iterator<Item = String>>(args: &mut I, flag: &str) -> Result<PathBuf, String> {
+    args.next()
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{flag} 缺少路径"))
 }
 
 fn main() -> ExitCode {

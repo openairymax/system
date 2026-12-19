@@ -120,30 +120,40 @@ pub fn handle(stream: UnixStream, dict: &Dictionary) {
     }
 }
 
+/// 单帧推进：建会话、应用、写应答；返回 `false` 表示这条连接应当结束。
+fn step<'d>(
+    frame: &ipc::Frame,
+    session: &mut Option<Session<'d>>,
+    dict: &'d Dictionary,
+    output: &mut UnixStream,
+) -> Result<bool, IpcError> {
+    if !open_if_needed(session, dict, frame) {
+        return Ok(false);
+    }
+    let Some(sess) = session.as_mut() else {
+        return Ok(false);
+    };
+    let started = Instant::now();
+    let effect = match sess.apply(frame) {
+        Ok(effect) => effect,
+        Err(error) => {
+            eprintln!("AIRYMAX-IME reject reason={error}");
+            return Ok(false);
+        }
+    };
+    log_slow(frame, started);
+    let reply = Reply::of(sess.id(), frame.seq, &effect);
+    reply::write(output, &reply)?;
+    Ok(effect != Effect::Closed)
+}
+
 /// 实际的帧循环；把读写分开以便同时借用。
 fn drive(input: UnixStream, mut output: UnixStream, dict: &Dictionary) -> Result<(), IpcError> {
     let mut reader = BufReader::new(input);
     let mut session: Option<Session<'_>> = None;
     loop {
         let frame = ipc::read(&mut reader)?;
-        if !open_if_needed(&mut session, dict, &frame) {
-            return Ok(());
-        }
-        let Some(sess) = session.as_mut() else {
-            return Ok(());
-        };
-        let started = Instant::now();
-        let effect = match sess.apply(&frame) {
-            Ok(effect) => effect,
-            Err(error) => {
-                eprintln!("AIRYMAX-IME reject reason={error}");
-                return Ok(());
-            }
-        };
-        log_slow(&frame, started);
-        let reply = Reply::of(sess.id(), frame.seq, &effect);
-        reply::write(&mut output, &reply)?;
-        if effect == Effect::Closed {
+        if !step(&frame, &mut session, dict, &mut output)? {
             return Ok(());
         }
     }

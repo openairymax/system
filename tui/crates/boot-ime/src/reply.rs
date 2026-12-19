@@ -159,39 +159,41 @@ struct Wire {
 impl Wire {
     /// 由应答生成线格式，并在序列化前校验字段自洽。
     fn of(reply: &Reply) -> Result<Self, IpcError> {
-        let base = |name: &str| Self {
+        let mut wire = Self {
             session: reply.session.clone(),
             seq: reply.seq,
-            reply: name.to_string(),
+            reply: reply.outcome.to_string(),
             keys: None,
             candidates: None,
             picked: None,
             text: None,
         };
-        let wire = match &reply.outcome {
-            Outcome::Idle => base("idle"),
-            Outcome::Closed => base("closed"),
+        match &reply.outcome {
+            Outcome::Idle | Outcome::Closed => {}
             Outcome::Composing {
                 keys,
                 candidates,
                 picked,
-            } => {
-                if candidates.len() > LIMIT || !in_range(*picked, candidates.len()) {
-                    return Err(IpcError::Json);
-                }
-                Self {
-                    keys: Some(keys.clone()),
-                    candidates: Some(candidates.clone()),
-                    picked: Some(u8::try_from(*picked).map_err(|_| IpcError::Json)?),
-                    ..base("composing")
-                }
-            }
-            Outcome::Commit(text) => Self {
-                text: Some(text.clone()),
-                ..base("commit")
-            },
-        };
+            } => wire.compose(keys, candidates, *picked)?,
+            Outcome::Commit(text) => wire.text = Some(text.clone()),
+        }
         Ok(wire)
+    }
+
+    /// 填组合态载荷；候选条数与选中下标越界即拒绝。
+    fn compose(
+        &mut self,
+        keys: &str,
+        candidates: &[String],
+        picked: usize,
+    ) -> Result<(), IpcError> {
+        if candidates.len() > LIMIT || !in_range(picked, candidates.len()) {
+            return Err(IpcError::Json);
+        }
+        self.keys = Some(keys.to_string());
+        self.candidates = Some(candidates.to_vec());
+        self.picked = Some(u8::try_from(picked).map_err(|_| IpcError::Json)?);
+        Ok(())
     }
 
     /// 校验判别名与附加字段后转成应答。
@@ -210,8 +212,8 @@ impl Wire {
     /// 按判别名分派；`idle` 与 `closed` 要求无载荷，其余交给对应校验。
     fn outcome(&self) -> Result<Outcome, IpcError> {
         match self.reply.as_str() {
-            "idle" if plain(self) => Ok(Outcome::Idle),
-            "closed" if plain(self) => Ok(Outcome::Closed),
+            "idle" => plain(self).then_some(Outcome::Idle).ok_or(IpcError::Json),
+            "closed" => plain(self).then_some(Outcome::Closed).ok_or(IpcError::Json),
             "composing" => self.composing(),
             "commit" => self.commit(),
             _ => Err(IpcError::Json),
