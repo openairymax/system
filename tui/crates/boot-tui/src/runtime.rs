@@ -363,7 +363,7 @@ pub fn frame(
     wires: &Wires,
 ) -> Result<(), Refusal> {
     let started = Instant::now();
-    let events = keys.wait(FRAME_MS).and_then(|()| keys.drain(MAX_BATCH))?;
+    let events = keys.wait(FRAME_MS).and_then(|_| keys.drain(MAX_BATCH))?;
     app.step(&events);
     intake(app, api)?;
     wires.signals.take(app);
