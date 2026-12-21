@@ -105,6 +105,16 @@ const SCROLL_ACTS: [(Action, ScrollStep); 4] = [
     (Action::Bottom, Scroll::tail),
 ];
 
+/// 输入行编辑键落点签名。
+type EditStep = fn(&mut App);
+
+/// 输入行编辑键表：取消、提交与退格直接落到会话方法。
+const EDIT_KEYS: [(u16, EditStep); 3] = [
+    (crate::input::KEY_ESC, App::cancel_edit),
+    (crate::input::KEY_ENTER, App::submit_edit),
+    (crate::input::KEY_BACKSPACE, App::erase_edit),
+];
+
 /// 挂起中的执行确认：模态对话框与它将要提交的请求。
 struct Confirm {
     dialog: Dialog,
@@ -477,13 +487,18 @@ impl App {
 
     /// 输入行内的非 Ctrl 按键；未命中编辑键的字节交给组合区。
     fn edit_key(&mut self, key: &crate::input::KeyEvent) {
-        match key.code {
-            crate::input::KEY_ESC => self.cancel_edit(),
-            crate::input::KEY_F2 => self.open_edit(Mode::Ime),
-            crate::input::KEY_ENTER => self.submit_edit(),
-            crate::input::KEY_BACKSPACE => self.erase_edit(),
-            _ => self.feed_edit(key),
+        if key.code == crate::input::KEY_F2 {
+            self.open_edit(Mode::Ime);
+            return;
         }
+        let step = EDIT_KEYS
+            .iter()
+            .find_map(|&(code, act)| (code == key.code).then_some(act));
+        if let Some(step) = step {
+            step(self);
+            return;
+        }
+        self.feed_edit(key);
     }
 
     /// Ctrl 组合：只把 Ctrl-C 让给退出层，其余按键留在输入行内。

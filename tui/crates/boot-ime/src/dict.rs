@@ -265,10 +265,8 @@ fn read_entry(raw: &[u8], pools: &[u8], texts: &[u8]) -> Result<Entry, LoadError
     let text_len = usize::from(raw[9]);
     let freq = u16::from_le_bytes([raw[10], raw[11]]);
 
-    let pinyin = slice(pools, py_off, py_len)?;
-    let text = slice(texts, text_off, text_len)?;
-    let pinyin = decode(pinyin, LoadError::Pinyin)?;
-    let text = decode(text, LoadError::Text)?;
+    let pinyin = slice(pools, py_off, py_len).and_then(|raw| decode(raw, LoadError::Pinyin))?;
+    let text = slice(texts, text_off, text_len).and_then(|raw| decode(raw, LoadError::Text))?;
     if !pinyin.bytes().all(|byte| byte.is_ascii_lowercase()) {
         return Err(LoadError::Pinyin);
     }

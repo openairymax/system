@@ -104,9 +104,9 @@ impl Report {
     /// 解析一整行；任何缺键、重复键或未知 token 都拒绝。
     pub fn parse(line: &str) -> Result<Self, Refusal> {
         let mut words = line.split_whitespace();
-        if words.next() != Some(PREFIX) {
+        let Some(PREFIX) = words.next() else {
             return Err(Refusal::invalid(PREFIX));
-        }
+        };
         let mut fields = Fields::default();
         for word in words {
             let (key, value) = word.split_once('=').ok_or_else(|| Refusal::invalid(word))?;

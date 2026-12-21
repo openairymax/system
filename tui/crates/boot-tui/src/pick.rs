@@ -118,13 +118,22 @@ fn apply_arg<I: Iterator<Item = String>>(
     arg: &str,
     args: &mut I,
 ) -> Result<(), String> {
-    match arg {
-        "--timeout" => set_secs(args, &mut opts.timeout, "--timeout"),
-        "--repeat-timeout" => set_secs(args, &mut opts.repeat, "--repeat-timeout"),
-        "--default" => set_default(args, opts),
-        "--dir" => set_dir(args, opts),
-        other => Err(format!("未知参数: {other}")),
+    if arg == "--default" {
+        return set_default(args, opts);
     }
+    if arg == "--dir" {
+        return set_dir(args, opts);
+    }
+    let slot = [
+        ("--timeout", &mut opts.timeout),
+        ("--repeat-timeout", &mut opts.repeat),
+    ]
+    .into_iter()
+    .find_map(|(flag, slot)| (flag == arg).then_some(slot));
+    let Some(slot) = slot else {
+        return Err(format!("未知参数: {arg}"));
+    };
+    set_secs(args, slot, arg)
 }
 
 /// 取秒数并写入槽位；缺值、非整数或越界都原样上报。

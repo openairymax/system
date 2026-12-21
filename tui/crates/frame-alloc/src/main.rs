@@ -220,9 +220,8 @@ fn take(master: &OwnedFd) -> Vec<u8> {
     let mut buf = [0u8; 8192];
     loop {
         match read(master, &mut buf[..]) {
-            Ok(0) => break,
+            Ok(0) | Err(Errno::AGAIN) => break,
             Ok(got) => all.extend_from_slice(&buf[..got]),
-            Err(Errno::AGAIN) => break,
             Err(err) => panic!("读伪终端失败: {err}"),
         }
     }
