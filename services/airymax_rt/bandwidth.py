@@ -48,6 +48,16 @@ def _collect(policy: Policy, push: bool) -> Report:
     )
 
 
+def _skip(layout: Layout | None) -> bool:
+    return layout is not None and not layout.supported
+
+
+def _site(layout: Layout | None, push: bool) -> Layout | None:
+    if push and layout is not None:
+        return layout
+    return None
+
+
 def _plan(
     policy: Policy,
     total: int,
@@ -61,12 +71,13 @@ def _plan(
     没有份额可写：计划为空，``applied=0/0``。这里不能照常列出四个 slice
     再标 missing，否则输出看起来像四个 slice 全都没落地。
     """
-    if layout is not None and not layout.supported:
+    if _skip(layout):
         return ()
     landings = []
     for entry in allocate(policy, total):
-        if push and layout is not None:
-            cgroup.write(layout, entry.slice, entry.budget, period)
+        site = _site(layout, push)
+        if site is not None:
+            cgroup.write(site, entry.slice, entry.budget, period)
         landings.append(
             Landing(entry.slice, entry.budget, _landed(layout, entry))
         )
@@ -89,6 +100,10 @@ def _applied(landings: tuple[Landing, ...]) -> State:
     return State.FAILED
 
 
+def _routed(layout: Layout) -> State:
+    return State.NO_CPU if not layout.routed else State.UNACCOUNTED
+
+
 def _verdict(
     total: int,
     share: int,
@@ -100,7 +115,7 @@ def _verdict(
     if layout is None:
         return State.NO_CGROUP_V1
     if not layout.supported:
-        return State.NO_CPU if not layout.routed else State.UNACCOUNTED
+        return _routed(layout)
     if share <= 0:
         return State.FAILED
     return _applied(landings)

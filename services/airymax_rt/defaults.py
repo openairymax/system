@@ -295,6 +295,10 @@ def _acct(layout: Layout | None, group: str) -> list[str]:
     return []
 
 
+def _neg_total(total: int | None) -> bool:
+    return total is not None and total < 0
+
+
 def _gates(
     unreadable: bool,
     total: int | None,
@@ -307,9 +311,9 @@ def _gates(
     prio = _prio(rtprio, privileged)
     if unreadable:
         return [GLOBAL_READ] + prio
-    if total is not None and total == 0:
+    if total == 0:
         return [GLOBAL_ZERO] + prio
-    if total is not None and total < 0:
+    if _neg_total(total):
         return prio
     return _acct(layout, group) + prio
 
@@ -374,12 +378,16 @@ def _blank(groups: tuple[str, ...], state: str, note: str,
     )
 
 
+def _empty(found, layout) -> bool:
+    return found is None or layout is None
+
+
 def _gate(
     groups: tuple[str, ...],
     found,
     layout,
 ) -> tuple[Seed, ...] | None:
-    if found is None or layout is None:
+    if _empty(found, layout):
         return _blank(groups, ABSENT, _absence(found is None))
     if not layout.supported:
         return _blank(groups, KEPT, "内核按全局预算统一限流，无需按组补写",

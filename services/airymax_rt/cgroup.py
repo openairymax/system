@@ -238,6 +238,14 @@ def _put(layout: Layout, name: str, budget: int, period: int) -> bool:
     return True
 
 
+def _prep(layout: Layout, budget: int) -> bool:
+    if not layout.supported or budget <= 0:
+        return False
+    if layout.kind is Kind.V2 and not _expose(layout):
+        return False
+    return True
+
+
 def write(layout: Layout, name: str, budget: int, period: int) -> bool:
     """写入一个 slice 的预算，并以回读结果作为成功判据。
 
@@ -245,9 +253,7 @@ def write(layout: Layout, name: str, budget: int, period: int) -> bool:
     越界写入会返回 EINVAL，而某些内核版本会把越界值静默夹到父组上限。
     只信写入返回值会把「没生效」记成「已生效」，验收门禁因此形同虚设。
     """
-    if not layout.supported or budget <= 0:
-        return False
-    if layout.kind is Kind.V2 and not _expose(layout):
+    if not _prep(layout, budget):
         return False
     if not _put(layout, name, budget, period):
         return False

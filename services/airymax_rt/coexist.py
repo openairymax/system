@@ -213,12 +213,16 @@ def _assess(cfg: Coexist, push: bool) -> Plan:
     applied = current == weight
     detail = ""
     if push and not applied:
-        current = _set(cfg, weight)
-        applied = current == weight
-        if not applied:
-            detail = "set-property 未生效"
+        current, applied, detail = _apply(cfg, weight)
     return _plan(cfg, found, mode, weight=weight, current=current,
                  seen=seen, present=True, applied=applied, detail=detail)
+
+
+def _apply(cfg: Coexist, weight: int) -> tuple[int | None, bool, str]:
+    current = _set(cfg, weight)
+    if current == weight:
+        return current, True, ""
+    return current, False, "set-property 未生效"
 
 
 def _plan(cfg: Coexist, found: matrix.Matrix, mode: Mode, *,

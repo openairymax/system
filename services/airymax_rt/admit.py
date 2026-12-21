@@ -173,6 +173,15 @@ def reserve(unitdir: str, meminfo: str, total: int) -> int:
     return keep if keep > 0 else 0
 
 
+def _free(avail: int, keep: int) -> int:
+    free = avail - keep
+    return free if free > 0 else 0
+
+
+def _viable(total: int, need: int) -> bool:
+    return total > 0 and need > 0
+
+
 def check(
     need: int,
     meminfo: str = DEFAULT_MEMINFO,
@@ -193,10 +202,8 @@ def check(
     avail = values.get("MemAvailable", 0)
     swap = values.get("SwapFree", 0)
     keep = reserve(unitdir, meminfo, total) if total > 0 else 0
-    free = avail - keep
-    if free < 0:
-        free = 0
-    if total <= 0 or need <= 0:
+    free = _free(avail, keep)
+    if not _viable(total, need):
         return Verdict(
             UNKNOWN, need, free, total, avail, swap, keep,
             "内存接口不可读或未给出需求",

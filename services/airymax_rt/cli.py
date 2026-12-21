@@ -413,11 +413,15 @@ def _show_plan(found: coexist.Plan, as_json: bool) -> None:
         f"grade {found.grade.value} admit={found.admit}"
         f" pressure={risk} origin={found.origin}"
     )
+    _plan_notes(found)
+    print(f"advice {coexist.advice(found.mode)}")
+
+
+def _plan_notes(found: coexist.Plan) -> None:
     for note in found.notes:
         print(f"note   {note}")
     if found.detail:
         print(f"detail {found.detail}")
-    print(f"advice {coexist.advice(found.mode)}")
 
 
 def _ccode(found: coexist.Plan) -> int:
@@ -433,6 +437,10 @@ def _show_mem(found: memcap.Report, as_json: bool) -> None:
         print(json.dumps(found.dump(), ensure_ascii=False))
         return
     print(f"{MARK} layout={found.layout or '-'} steps={len(found.steps)}")
+    _mem_rows(found)
+
+
+def _mem_rows(found: memcap.Report) -> None:
     for item in found.steps:
         have = "-" if item.have is None else item.have
         print(
@@ -475,12 +483,7 @@ def _memcode(found: memcap.Report) -> int:
     return 0
 
 
-def _show_text(found: defaults.Defaults) -> None:
-    kind = found.kind.value if found.kind else "-"
-    print(
-        f"{MARK} verdict={found.verdict} kind={kind}"
-        f" enabled={found.enabled}"
-    )
+def _text_body(found: defaults.Defaults) -> None:
     print(
         f"total  {_us(found.total)}  period {_us(found.period)}"
         f"  share root {found.root or '-'}"
@@ -491,6 +494,15 @@ def _show_text(found: defaults.Defaults) -> None:
     )
     if found.blocked:
         print("blocked " + " ".join(found.blocked))
+
+
+def _show_text(found: defaults.Defaults) -> None:
+    kind = found.kind.value if found.kind else "-"
+    print(
+        f"{MARK} verdict={found.verdict} kind={kind}"
+        f" enabled={found.enabled}"
+    )
+    _text_body(found)
     print(f"advice {defaults.advice(found.verdict)}")
 
 
@@ -547,6 +559,10 @@ def _show_seed(steps: tuple[defaults.Seed, ...], as_json: bool) -> None:
         )
         return
     print(f"{MARK} steps={len(steps)}")
+    _seed_rows(steps)
+
+
+def _seed_rows(steps: tuple[defaults.Seed, ...]) -> None:
     for item in steps:
         have = "-" if item.have is None else item.have
         print(f"  {item.group:<38}{item.want:>10}  {have:>10}  {item.state}")

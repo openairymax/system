@@ -264,12 +264,7 @@ def _layout(root: str) -> tuple[str, Path, str]:
     return "", base, ""
 
 
-def _read(path: Path) -> int | None:
-    """读上限值；``max`` 与 v1 的哨兵值都表示不限，按不可解析处理。"""
-    try:
-        text = path.read_text(encoding="ascii").strip()
-    except OSError:
-        return None
+def _limit(text: str) -> int | None:
     if not text or text == "max":
         return None
     try:
@@ -277,6 +272,15 @@ def _read(path: Path) -> int | None:
     except ValueError:
         return None
     return value if value < (1 << 62) else None
+
+
+def _read(path: Path) -> int | None:
+    """读上限值；``max`` 与 v1 的哨兵值都表示不限，按不可解析处理。"""
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    return _limit(text)
 
 
 def _put(path: Path, value: int) -> bool:
@@ -324,11 +328,15 @@ def _prep(
     have = _read(path)
     if have == want:
         return Step(name, want, have, usage, OK)
-    if usage is not None and usage > want:
+    if _over_use(usage, want):
         return _over(path, name, want, usage, have, plan, head)
     if not plan:
         return Step(name, want, have, usage, DIFFERS)
     return None
+
+
+def _over_use(usage: int | None, want: int) -> bool:
+    return usage is not None and usage > want
 
 
 def _ceil(
@@ -403,9 +411,14 @@ def _step(root: Path, file: str, item: Bound, plan: bool) -> Step:
                 item.path, mem.want, mem.have, mem.usage, mem.state, note
             )
     swap = _ceil(home, file, want, usage, plan, head)
-    note = swap.note or (mem.note if mem is not None else "")
     return Step(item.path, swap.want, swap.have, swap.usage,
-                _merge(mem, swap), note)
+                _merge(mem, swap), _note(swap, mem))
+
+
+def _note(swap: Step, mem: Step | None) -> str:
+    if swap.note:
+        return swap.note
+    return mem.note if mem is not None else ""
 
 
 def _report(
