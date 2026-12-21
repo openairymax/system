@@ -93,6 +93,10 @@ def run(step: Step, timeout: float = TIMEOUT) -> Result:
         return Result(step=step, rc=RC_MISSING, err=str(exc))
     except OSError as exc:
         return Result(step=step, rc=RC_ABORT, err=str(exc))
+    return _result(step, done)
+
+
+def _result(step: Step, done) -> Result:
     return Result(
         step=step,
         rc=done.returncode,

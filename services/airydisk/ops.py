@@ -169,6 +169,10 @@ def refuse(disk: Disk, host: str | None) -> Refusal | None:
         return Refusal.REMOVABLE
     if disk.name == host:
         return Refusal.HOSTS_SYSTEM
-    if any(part.mount for part in disk.parts):
+    if _mounted(disk):
         return Refusal.BUSY
     return None
+
+
+def _mounted(disk: Disk) -> bool:
+    return any(part.mount for part in disk.parts)

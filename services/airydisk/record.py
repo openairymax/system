@@ -80,15 +80,12 @@ class Agree:
         return self.verdict is Verdict.MATCH
 
 
-def load(path: str | None = None) -> Install:
-    """读取记录；文件缺失与内容不可用分别落 absent 与 invalid。"""
-    try:
-        with open(path or PATH, encoding="utf-8") as handle:
-            obj = json.load(handle)
-    except FileNotFoundError:
-        return Install(state="absent")
-    except (OSError, ValueError):
-        return Install(state="invalid")
+def _read(path: str) -> object:
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _parse(obj: object) -> Install:
     if not isinstance(obj, dict) or obj.get("schema") != SCHEMA:
         return Install(state="invalid")
     return Install(
@@ -100,6 +97,17 @@ def load(path: str | None = None) -> Install:
         layout=_text(obj.get("layout")),
         medium=_text(obj.get("medium")),
     )
+
+
+def load(path: str | None = None) -> Install:
+    """读取记录；文件缺失与内容不可用分别落 absent 与 invalid。"""
+    try:
+        obj = _read(path or PATH)
+    except FileNotFoundError:
+        return Install(state="absent")
+    except (OSError, ValueError):
+        return Install(state="invalid")
+    return _parse(obj)
 
 
 def found_disk(topo: Topology, name: str) -> Disk | None:

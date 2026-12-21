@@ -89,8 +89,7 @@ def judge(text: str, mounted: bool, declared: bool = True) -> Mount:
         return Mount(State.MOUNTED)
     row = _row(text)
     if row is None:
-        state = State.NO_ENTRY if declared else State.UNSET
-        return Mount(state, advice=remedy(state))
+        return _absent(declared)
     if NOAUTO in row.opts:
         return Mount(State.NOAUTO, row.source, advice=remedy(State.NOAUTO))
     if not row.stable:
@@ -155,6 +154,11 @@ def dump(found: Mount) -> dict[str, object]:
         "rc": found.rc,
         "advice": found.advice,
     }
+
+
+def _absent(declared: bool) -> Mount:
+    state = State.NO_ENTRY if declared else State.UNSET
+    return Mount(state, advice=remedy(state))
 
 
 def _row(text: str) -> Entry | None:

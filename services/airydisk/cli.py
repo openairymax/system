@@ -214,11 +214,25 @@ def _layout(args: argparse.Namespace) -> int:
     if not ok:
         return EXIT_USAGE
     _layout_out(found, persist, args.json)
+    return _layout_rc(found, persist)
+
+
+def _layout_rc(found: layout.Layout,
+               persist: fstab.Persist | None) -> int:
     if not found.ok:
         return EXIT_REFUSED
     if persist is not None and not persist.ok:
         return EXIT_REFUSED
     return 0
+
+
+def _layout_tail(persist: fstab.Persist | None) -> str:
+    return "" if persist is None else f"  persist={persist.state.value}"
+
+
+def _layout_line(found: layout.Layout, tail: str) -> None:
+    print(f"layout  {found.kind}  {found.state.value}  "
+          f"root={found.root or '-'} data={found.data or '-'}{tail}")
 
 
 def _layout_out(found: layout.Layout, persist: fstab.Persist | None,
@@ -229,9 +243,7 @@ def _layout_out(found: layout.Layout, persist: fstab.Persist | None,
     if as_json:
         print(json.dumps(payload, ensure_ascii=False))
         return
-    tail = "" if persist is None else f"  persist={persist.state.value}"
-    print(f"layout  {found.kind}  {found.state.value}  "
-          f"root={found.root or '-'} data={found.data or '-'}{tail}")
+    _layout_line(found, _layout_tail(persist))
 
 
 def _mount_case(found: mount.Mount, dry: bool) -> None:
@@ -511,14 +523,22 @@ def _err(message: str, code: int) -> int:
     return code
 
 
+def _disk_line(disk: model.Disk) -> str:
+    return (f"{disk.name}  {_size(disk.size)}  {disk.bus.value}  "
+            f"{disk.table.value or '-'}{_flags(disk)}")
+
+
+def _part_line(part: model.Partition) -> str:
+    return (f"  {part.name}  {_size(part.size)}  "
+            f"{part.fs.value or '-'}  {part.role.value}  "
+            f"{part.mount or '-'}")
+
+
 def _show(topo: model.Topology) -> None:
     for disk in topo.disks:
-        print(f"{disk.name}  {_size(disk.size)}  {disk.bus.value}  "
-              f"{disk.table.value or '-'}{_flags(disk)}")
+        print(_disk_line(disk))
         for part in disk.parts:
-            print(f"  {part.name}  {_size(part.size)}  "
-                  f"{part.fs.value or '-'}  {part.role.value}  "
-                  f"{part.mount or '-'}")
+            print(_part_line(part))
 
 
 def _install(install: record.Install, agree: record.Agree) -> None:
@@ -559,18 +579,25 @@ def _dry(plan: ops.Plan, as_json: bool) -> None:
     print("dry-run：未执行任何命令")
 
 
-def _report(outcome: runner.Outcome, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(_obj(outcome), ensure_ascii=False))
-        return
+def _report_done(outcome: runner.Outcome) -> None:
     for item in outcome.done:
         print(f"ok    {' '.join(item.argv)}")
     for item in outcome.undone:
         print(f"undo  {' '.join(item.argv)}")
-    if outcome.failed is not None:
-        print(f"FAIL  rc={outcome.failed.rc} "
-              f"{' '.join(outcome.failed.step.argv)}")
-        print(outcome.failed.err, end="")
+
+
+def _report_fail(failed: runner.Result | None) -> None:
+    if failed is not None:
+        print(f"FAIL  rc={failed.rc} {' '.join(failed.step.argv)}")
+        print(failed.err, end="")
+
+
+def _report(outcome: runner.Outcome, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(_obj(outcome), ensure_ascii=False))
+        return
+    _report_done(outcome)
+    _report_fail(outcome.failed)
     print("未完成" if outcome.failed is not None else "完成")
 
 

@@ -130,8 +130,13 @@ def remedy(state: State, part: Partition | None = None,
     check = "fsck"
     if part is not None:
         check = FS_CHECK.get(part.fs, check)
-    node = f"/dev/{part.name}" if part is not None else DATA_MOUNT
-    return f"无法读取 {DATA_MOUNT}：先 {check} {node} 取证，再确认挂载"
+    return f"无法读取 {DATA_MOUNT}：先 {check} {_node(part)} 取证，再确认挂载"
+
+
+def _node(part: Partition | None) -> str:
+    if part is None:
+        return DATA_MOUNT
+    return f"/dev/{part.name}"
 
 
 def dump(found: Health) -> dict[str, object]:

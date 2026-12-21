@@ -82,6 +82,14 @@ def parse(text: str) -> tuple[Entry, ...]:
     return tuple(rows)
 
 
+def _bad_state(root: Entry, data: Entry) -> State | None:
+    if not root.stable or not data.stable:
+        return State.UNSTABLE
+    if NOAUTO in data.opts:
+        return State.NOAUTO
+    return None
+
+
 def check(text: str) -> Persist:
     """判定 fstab 是否满足系统与数据分区独立、可持久挂载。"""
     rows = parse(text)
@@ -91,11 +99,7 @@ def check(text: str) -> Persist:
     data = _find(rows, DATA_MOUNT)
     if data is None:
         return Persist(State.NO_DATA)
-    if not root.stable or not data.stable:
-        return Persist(State.UNSTABLE)
-    if NOAUTO in data.opts:
-        return Persist(State.NOAUTO)
-    return Persist(State.OK)
+    return Persist(_bad_state(root, data) or State.OK)
 
 
 def dump(found: Persist) -> dict[str, object]:

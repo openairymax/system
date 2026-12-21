@@ -116,18 +116,26 @@ def _role(mount: str | None, fs: FsKind) -> Role:
     return FS_ROLE.get(fs, Role.FOREIGN)
 
 
+def _opt(node: dict, key: str) -> str | None:
+    return _text(node, key) or None
+
+
+def _size(node: dict) -> int:
+    return int(node.get("size") or 0)
+
+
 def _part(node: dict) -> Partition:
     fs = FS_TOKENS.get(_text(node, "fstype"), FsKind.OTHER)
-    mount = _text(node, "mountpoint") or None
+    mount = _opt(node, "mountpoint")
     if mount == "[SWAP]":
         mount = None
     return Partition(
         name=_text(node, "name"),
-        size=int(node.get("size") or 0),
+        size=_size(node),
         fs=fs,
         mount=mount,
-        label=_text(node, "label") or None,
-        partuuid=_text(node, "partuuid") or None,
+        label=_opt(node, "label"),
+        partuuid=_opt(node, "partuuid"),
         role=_role(mount, fs),
     )
 
@@ -140,7 +148,7 @@ def _disk(node: dict) -> Disk:
     )
     return Disk(
         name=_text(node, "name"),
-        size=int(node.get("size") or 0),
+        size=_size(node),
         bus=BUS_TOKENS.get(_text(node, "tran"), Bus.OTHER),
         table=TABLE_TOKENS.get(_text(node, "pttype"), TableKind.UNKNOWN),
         ro=_flag(node, "ro"),
