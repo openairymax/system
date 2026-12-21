@@ -212,7 +212,7 @@ impl fmt::Display for IpcError {
         let this = std::mem::discriminant(self);
         let text = cases
             .iter()
-            .find_map(|&(case, text)| (std::mem::discriminant(&case) == this).then_some(text))
+            .find_map(|(case, text)| (std::mem::discriminant(case) == this).then_some(*text))
             .unwrap_or_default();
         out.write_str(text)
     }

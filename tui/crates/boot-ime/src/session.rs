@@ -24,7 +24,7 @@ use core::fmt;
 use std::collections::VecDeque;
 
 use crate::dict::Dictionary;
-use crate::ipc::{Frame, Msg, REPLAY};
+use crate::ipc::{Frame, REPLAY};
 use crate::lookup::search;
 use crate::rank::Candidate;
 
@@ -288,6 +288,7 @@ impl fmt::Debug for Session<'_> {
 mod tests {
     use super::*;
     use crate::dict::{build, Entry};
+    use crate::ipc::Msg;
 
     fn dictionary() -> Dictionary {
         let entries = vec![
