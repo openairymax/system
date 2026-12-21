@@ -200,19 +200,9 @@ def cmd_list(args: argparse.Namespace, store: Store) -> int:
 
 
 def cmd_tune(args: argparse.Namespace, store: Store) -> int:
-    opts = {
-        "auto": args.auto,
-        "runtime_ms": parse_ms(args.sched_runtime)
-        if args.sched_runtime is not None else None,
-        "deadline_ms": parse_ms(args.sched_deadline)
-        if args.sched_deadline is not None else None,
-        "period_ms": parse_ms(args.sched_period)
-        if args.sched_period is not None else None,
-        "l1_mb": parse_mb(args.memory_l1)
-        if args.memory_l1 is not None else None,
-        "l2_mb": parse_mb(args.memory_l2)
-        if args.memory_l2 is not None else None,
-    }
+    opts: dict[str, Any] = {"auto": args.auto}
+    _sched_opts(opts, args)
+    _mem_opts(opts, args)
     agent = _load(store, args)
     tune.apply(agent, _cfg(args), opts, now_ns())
     store.save(agent)
@@ -307,18 +297,22 @@ def cmd_log(args: argparse.Namespace, store: Store) -> int:
     return _log_tail(args, ident)
 
 
+def _shown(value: Any, fallback: str) -> Any:
+    return fallback if value is None else value
+
+
 def cmd_health(args: argparse.Namespace, store: Store) -> int:
     agent = _load(store, args)
     doc = health.evaluate(agent, _log_root(args), now_ns())
     if args.json:
         print(_dump(doc))
         return OK
-    score = "n/a" if doc["score"] is None else doc["score"]
+    score = _shown(doc["score"], "n/a")
     print(f"{doc['agent']} {doc['state']} grade={doc['grade']}"
           f" score={score} coverage={doc['coverage_pct']}%"
           f" renormalized={doc['renormalized']}")
     for row in doc["factors"]:
-        value = "unknown" if row["score"] is None else row["score"]
+        value = _shown(row["score"], "unknown")
         print(f"  {row['name']} weight={row['weight']} score={value}"
               f" source={row['source']} {row['detail']}")
     if doc["unknown"]:
@@ -354,20 +348,13 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(args.root)
     try:
         return args.func(args, store)
-    except BadPerm as exc:
+    except (BadPerm, BadInput, BadState, BadStore, BadConfig,
+            BadUnsupported, BadAgent, OSError) as exc:
         print(f"airy-agent: {exc}", file=sys.stderr)
-        return ERR_PERM
-    except BadInput as exc:
-        print(f"airy-agent: {exc}", file=sys.stderr)
-        return ERR_INPUT
-    except (BadState, BadStore, BadConfig, BadUnsupported) as exc:
-        print(f"airy-agent: {exc}", file=sys.stderr)
-        return ERR_STATE
-    except BadAgent as exc:
-        print(f"airy-agent: {exc}", file=sys.stderr)
-        return ERR_STATE
-    except OSError as exc:
-        print(f"airy-agent: {exc}", file=sys.stderr)
+        if isinstance(exc, BadPerm):
+            return ERR_PERM
+        if isinstance(exc, BadInput):
+            return ERR_INPUT
         return ERR_STATE
 
 

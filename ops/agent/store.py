@@ -70,10 +70,9 @@ class Store:
         out: set[int] = set()
         for entry in base.iterdir():
             head = entry.name.split("-", 1)[0]
-            number = _digits(head)
-            if number and (base is not self.root or entry.is_dir()):
-                out.add(number)
-        return out
+            if base is not self.root or entry.is_dir():
+                out.add(_digits(head))
+        return out - {0}
 
     def next_id(self) -> str:
         used = self._scan(self.root) | self._scan(self.archive)
@@ -83,8 +82,8 @@ class Store:
         if not self.root.is_dir():
             return []
         found = [entry.name for entry in self.root.iterdir()
-                 if entry.is_dir() and _digits(entry.name)
-                 and (entry / META).is_file()]
+                 if all((entry.is_dir(), _digits(entry.name),
+                         (entry / META).is_file()))]
         return sorted(found, key=int)
 
     def load(self, ident: str) -> Agent:

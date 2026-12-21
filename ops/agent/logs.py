@@ -33,7 +33,7 @@ CHUNK = 256 * 1024
 def group_names() -> set[str]:
     raw = os.environ.get("AIRY_AGENT_GROUPS")
     if raw is not None:
-        return {item.strip() for item in raw.split(",") if item.strip()}
+        return set(map(str.strip, raw.split(","))) - {""}
     names: set[str] = set()
     for gid in {os.getgid(), *os.getgroups()}:
         try:
@@ -134,8 +134,8 @@ def recent_errors(root: str | Path, ident: str, stamp: int,
 
 def archive_logs(root: str | Path, archive: str | Path, ident: str,
                  days: int, stamp: int) -> list[str]:
-    need(isinstance(days, int) and days >= 0, "日志保留天数必须是非负整数",
-         BadInput)
+    need(isinstance(days, int), "日志保留天数必须是非负整数", BadInput)
+    need(days >= 0, "日志保留天数必须是非负整数", BadInput)
     cutoff = stamp / NS - days * 86400
     target_dir = Path(archive) / ident
     moved: list[str] = []

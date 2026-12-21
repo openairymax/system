@@ -93,11 +93,10 @@ def _rows(target) -> dict[str, Any]:
     for number, raw in enumerate(
             target.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
-        if not line or line[0] in "#;":
+        if line[:1] in ("", "#", ";"):
             continue
         key, text = _split(line, target, number)
-        if key.startswith(PREFIX):
-            key = key[len(PREFIX):]
+        key = key.removeprefix(PREFIX)
         if key in DEFAULTS:
             values[key] = _value(key, text)
     return values
