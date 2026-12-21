@@ -190,8 +190,8 @@ impl Dictionary {
     pub fn load(bytes: &[u8]) -> Result<Self, LoadError> {
         let header = read_header(bytes)?;
         let (table, pool_end) = layout(&header, bytes.len())?;
-        verify(bytes, header.checksum)?;
-        let entries = read_entries(bytes, &header, table, pool_end)?;
+        let entries = verify(bytes, header.checksum)
+            .and_then(|()| read_entries(bytes, &header, table, pool_end))?;
         ensure_order(&entries)?;
         Ok(Self { entries })
     }

@@ -85,8 +85,9 @@ pub struct Model {
 impl Model {
     /// 读取清单与模型文件并逐项核对字节数与摘要。
     pub fn open(manifest: &Path, file: &Path) -> Result<Self, AsrError> {
-        let raw = fs::read(manifest).map_err(|_| AsrError::Io)?;
-        let manifest = Manifest::parse(&raw)?;
+        let manifest = fs::read(manifest)
+            .map_err(|_| AsrError::Io)
+            .and_then(|raw| Manifest::parse(&raw))?;
         let data = fs::read(file).map_err(|_| AsrError::Io)?;
         if data.len() as u64 != manifest.bytes {
             return Err(AsrError::Size);

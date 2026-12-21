@@ -360,8 +360,7 @@ fn fg_gui() -> Result<(), &'static str> {
                 return Ok(());
             }
             if left == 1 {
-                chvt(&tty)?;
-                return Ok(());
+                return chvt(&tty);
             }
         }
         sleep(Duration::from_secs(1));

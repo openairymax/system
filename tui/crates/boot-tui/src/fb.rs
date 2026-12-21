@@ -418,11 +418,10 @@ fn geometry() -> Option<(u32, u32, u32, u32, u16, u16)> {
     let (width, height) = fb_size()?;
     let stride = read_u32("stride")?;
     let bpp = read_u32("bits_per_pixel")?;
-    if !geom_ok(width, stride, bpp) {
-        return None;
-    }
-    let (cols, rows) = grid_of(width, height)?;
-    Some((width, height, stride, bpp, cols, rows))
+    geom_ok(width, stride, bpp)
+        .then_some(())
+        .and_then(|()| grid_of(width, height))
+        .map(|(cols, rows)| (width, height, stride, bpp, cols, rows))
 }
 
 /// 读 sysfs 里的可见几何。

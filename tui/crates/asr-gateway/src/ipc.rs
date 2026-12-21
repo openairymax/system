@@ -405,6 +405,14 @@ pub struct Session {
     pending: Option<u64>,
 }
 
+type Action = fn(&mut Session) -> Reply;
+
+const ACTIONS: [(Request, Action); 3] = [
+    (Request::Start, Session::start),
+    (Request::Cancel, Session::cancel),
+    (Request::Close, Session::close),
+];
+
 impl Session {
     /// 建立会话；空标识或不可采集的通道都不会让会话进入采集态。
     ///
@@ -445,14 +453,17 @@ impl Session {
 
     /// 分派一条已通过前置校验的请求；`stop` 需要采集，直接交回。
     fn dispatch(&mut self, frame: &Frame) -> Result<Step, IpcError> {
-        let reply = match frame.request {
-            Request::Open => self.opening(),
-            Request::Start => self.start(),
-            Request::Stop => return self.stop(frame.seq),
-            Request::Cancel => self.cancel(),
-            Request::Close => self.close(),
-        };
-        Ok(Step::Reply(reply))
+        if frame.request == Request::Open {
+            return Ok(Step::Reply(self.opening()));
+        }
+        if frame.request == Request::Stop {
+            return self.stop(frame.seq);
+        }
+        let action = ACTIONS
+            .iter()
+            .find_map(|&(request, act)| (request == frame.request).then_some(act))
+            .expect("请求动作表已覆盖全部常规请求");
+        Ok(Step::Reply(action(self)))
     }
 
     /// 交回采集与识别的结果；`seq` 必须是触发采集的那条 `stop`。
@@ -596,7 +607,7 @@ impl Rep {
             } => (session, seq, fail_of(status, detail)),
             Self::Closed { session, seq } => (session, seq, Ok(Reply::Closed)),
         };
-        Ok(Answer::new(session, seq, reply?))
+        reply.map(|reply| Answer::new(session, seq, reply))
     }
 }
 

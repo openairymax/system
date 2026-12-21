@@ -173,12 +173,12 @@ impl Client {
 
     /// 写一段；被信号打断返回 0 让调用方重试，其余错误判失败。
     fn write_once(&mut self, data: &[u8]) -> Result<usize, ()> {
-        match self.stream.write(data) {
-            Ok(0) => Err(()),
-            Ok(got) => Ok(got),
-            Err(err) if err.kind() == ErrorKind::Interrupted => Ok(0),
-            Err(_) => Err(()),
-        }
+        let got = match self.stream.write(data) {
+            Ok(got) => got,
+            Err(err) if err.kind() == ErrorKind::Interrupted => return Ok(0),
+            Err(_) => return Err(()),
+        };
+        (got > 0).then_some(got).ok_or(())
     }
 }
 

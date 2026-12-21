@@ -90,10 +90,13 @@ impl Term {
 
     fn at(path: &Path) -> Result<Self, Refusal> {
         let tty = File::open(path).map_err(|_| lost())?;
-        let flags = fcntl_getfl(&tty).map_err(|_| lost())?;
-        fcntl_setfl(&tty, flags | OFlags::NONBLOCK).map_err(|_| lost())?;
-        let saved = tcgetattr(&tty).map_err(|_| lost())?;
-        tcsetattr(&tty, OptionalActions::Now, &raw_of(&saved)).map_err(|_| lost())?;
+        let saved = fcntl_getfl(&tty)
+            .and_then(|flags| fcntl_setfl(&tty, flags | OFlags::NONBLOCK))
+            .and_then(|()| tcgetattr(&tty))
+            .and_then(|saved| {
+                tcsetattr(&tty, OptionalActions::Now, &raw_of(&saved)).map(|()| saved)
+            })
+            .map_err(|_| lost())?;
         Ok(Self { tty, saved })
     }
 }

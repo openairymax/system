@@ -94,17 +94,22 @@ impl Display {
 
     /// 在指定终端上开显示面；集成判据用伪终端从端走同一条写出路径。
     pub fn at(path: &Path) -> Result<Self, Refusal> {
-        let mut tty = File::options().write(true).open(path).map_err(|_| lost())?;
-        if !isatty(&tty) {
-            return Err(lost());
-        }
+        let mut tty = File::options()
+            .write(true)
+            .open(path)
+            .ok()
+            .filter(|tty| isatty(tty))
+            .ok_or_else(lost)?;
         let fb = if is_vt(&tty) {
             fb::Screen::open(&tty)
         } else {
             None
         };
         if fb.is_none() {
-            tty.write_all(ENTER).map_err(|_| lost())?;
+            return tty
+                .write_all(ENTER)
+                .map_err(|_| lost())
+                .map(|()| Self { fb, tty });
         }
         Ok(Self { fb, tty })
     }

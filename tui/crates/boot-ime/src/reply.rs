@@ -211,13 +211,20 @@ impl Wire {
 
     /// 按判别名分派；`idle` 与 `closed` 要求无载荷，其余交给对应校验。
     fn outcome(&self) -> Result<Outcome, IpcError> {
-        match self.reply.as_str() {
-            "idle" => plain(self).then_some(Outcome::Idle).ok_or(IpcError::Json),
-            "closed" => plain(self).then_some(Outcome::Closed).ok_or(IpcError::Json),
-            "composing" => self.composing(),
-            "commit" => self.commit(),
-            _ => Err(IpcError::Json),
-        }
+        HANDLERS
+            .iter()
+            .find_map(|&(name, act)| (name == self.reply.as_str()).then_some(act))
+            .map_or(Err(IpcError::Json), |act| act(self))
+    }
+
+    /// `idle` 结果不得带任何载荷。
+    fn idle(&self) -> Result<Outcome, IpcError> {
+        plain(self).then_some(Outcome::Idle).ok_or(IpcError::Json)
+    }
+
+    /// `closed` 结果不得带任何载荷。
+    fn closed(&self) -> Result<Outcome, IpcError> {
+        plain(self).then_some(Outcome::Closed).ok_or(IpcError::Json)
     }
 
     /// `composing` 必须同时给出组合串、候选与下标，且不得带 `text`。
@@ -253,6 +260,15 @@ impl Wire {
         Ok(Outcome::Commit(text.clone()))
     }
 }
+
+type OutcomeStep = fn(&Wire) -> Result<Outcome, IpcError>;
+
+const HANDLERS: [(&str, OutcomeStep); 4] = [
+    ("idle", Wire::idle),
+    ("closed", Wire::closed),
+    ("composing", Wire::composing),
+    ("commit", Wire::commit),
+];
 
 /// 无附加字段的结果：`idle` 与 `closed` 不得带任何载荷。
 fn plain(wire: &Wire) -> bool {

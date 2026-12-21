@@ -363,17 +363,17 @@ pub fn frame(
     wires: &Wires,
 ) -> Result<(), Refusal> {
     let started = Instant::now();
-    keys.wait(FRAME_MS)?;
-    let events = keys.drain(MAX_BATCH)?;
+    let events = keys.wait(FRAME_MS).and_then(|()| keys.drain(MAX_BATCH))?;
     app.step(&events);
     intake(app, api)?;
     wires.signals.take(app);
     pump_ime(app, &wires.ime);
     pump_voice(app, &wires.voice);
     pump_exec(app, &wires.exec);
-    let (cols, rows) = display.size()?;
-    app.resize(cols, rows);
-    show(app, display)?;
+    display.size().and_then(|(cols, rows)| {
+        app.resize(cols, rows);
+        show(app, display)
+    })?;
     app.mark(started.elapsed().as_millis() > SLOW_MS);
     Ok(())
 }

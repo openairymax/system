@@ -192,11 +192,15 @@ fn tty() -> Result<(OwnedFd, PathBuf), String> {
 fn open_tty() -> Result<OwnedFd, String> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)
         .map_err(|err| format!("开伪终端主端失败: {err}"))?;
-    grantpt(&master).map_err(|err| format!("授权伪终端失败: {err}"))?;
-    unlockpt(&master).map_err(|err| format!("解锁伪终端失败: {err}"))?;
-    let flags = fcntl_getfl(&master).map_err(|err| format!("读主端标志失败: {err}"))?;
-    fcntl_setfl(&master, flags | OFlags::NONBLOCK)
-        .map_err(|err| format!("设主端非阻塞失败: {err}"))?;
+    grantpt(&master)
+        .map_err(|err| format!("授权伪终端失败: {err}"))
+        .and_then(|()| unlockpt(&master).map_err(|err| format!("解锁伪终端失败: {err}")))?;
+    fcntl_getfl(&master)
+        .map_err(|err| format!("读主端标志失败: {err}"))
+        .and_then(|flags| {
+            fcntl_setfl(&master, flags | OFlags::NONBLOCK)
+                .map_err(|err| format!("设主端非阻塞失败: {err}"))
+        })?;
     Ok(master)
 }
 
