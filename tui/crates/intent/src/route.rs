@@ -47,11 +47,17 @@ pub fn decide(constraints: &Constraints, trust: Trust, action: &str) -> Verdict 
 }
 
 fn on_allow(allow: Option<&[String]>, trust: Trust, action: &str) -> Verdict {
-    match allow {
-        Some(list) if !list.iter().any(|item| item == action) => Verdict::Deny(Reason::AllowList),
-        None if trust == Trust::T3 => Verdict::Deny(Reason::NoList),
-        _ => Verdict::Allow,
+    let Some(list) = allow else {
+        return if trust == Trust::T3 {
+            Verdict::Deny(Reason::NoList)
+        } else {
+            Verdict::Allow
+        };
+    };
+    if list.iter().any(|item| item == action) {
+        return Verdict::Allow;
     }
+    Verdict::Deny(Reason::AllowList)
 }
 
 #[cfg(test)]

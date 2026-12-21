@@ -87,18 +87,16 @@ fn decide(opts: &Opts) -> (Choice, &'static str) {
     if pick::keyboard_at(&root::path(pick::INPUTS)) == Some(false) {
         return (Choice::Gui, "no-keyboard");
     }
-    match pick::read_preferred(&root::path(pick::PREFERRED)) {
-        Some(last) => {
-            let (choice, reason) = interactive(opts.repeat, last);
-            let reason = if reason == "timeout" {
-                "remembered"
-            } else {
-                reason
-            };
-            (choice, reason)
-        }
-        None => interactive(opts.timeout, opts.default),
-    }
+    let Some(last) = pick::read_preferred(&root::path(pick::PREFERRED)) else {
+        return interactive(opts.timeout, opts.default);
+    };
+    let (choice, reason) = interactive(opts.repeat, last);
+    let reason = if reason == "timeout" {
+        "remembered"
+    } else {
+        reason
+    };
+    (choice, reason)
 }
 
 /// 把交互结论记成下次的起点；命令行旁路与无键盘不落盘。

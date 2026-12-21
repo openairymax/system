@@ -37,10 +37,12 @@ impl Manifest {
     /// 从 JSON 字节解析并校验；未知字段忽略，缺失或格式错即拒绝。
     pub fn parse(raw: &[u8]) -> Result<Self, AsrError> {
         let wire: Wire = serde_json::from_slice(raw).map_err(|_| AsrError::Json)?;
-        if wire.name.is_empty() || wire.version.is_empty() {
-            return Err(AsrError::Field);
-        }
-        if wire.bytes == 0 {
+        let broken = [
+            wire.name.is_empty(),
+            wire.version.is_empty(),
+            wire.bytes == 0,
+        ];
+        if broken.into_iter().any(|bad| bad) {
             return Err(AsrError::Field);
         }
         let digest = hex32(&wire.sha256)?;

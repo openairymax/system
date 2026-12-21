@@ -51,12 +51,10 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 
 fn bind_or_reclaim(path: &Path) -> io::Result<UnixListener> {
     match UnixListener::bind(path) {
-        Ok(listener) => Ok(listener),
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-            reclaim(path)?;
-            UnixListener::bind(path)
+            reclaim(path).and_then(|()| UnixListener::bind(path))
         }
-        Err(error) => Err(error),
+        bound => bound,
     }
 }
 

@@ -100,15 +100,13 @@ fn main() -> ExitCode {
 
 /// 绑定套接字、宣告词典状态并进入服务循环；失败按阶段打点返回非零。
 fn serve(options: &Options, dict: Dictionary) -> ExitCode {
-    let daemon = match Daemon::at(&options.socket) {
-        Ok(daemon) => daemon,
-        Err(error) => {
-            eprintln!(
-                "AIRYMAX-IME bind={} error={error}",
-                options.socket.display()
-            );
-            return ExitCode::from(1);
-        }
+    let Ok(daemon) = Daemon::at(&options.socket).inspect_err(|error| {
+        eprintln!(
+            "AIRYMAX-IME bind={} error={error}",
+            options.socket.display()
+        );
+    }) else {
+        return ExitCode::from(1);
     };
     eprintln!(
         "AIRYMAX-IME ok socket={} words={}",
@@ -118,13 +116,11 @@ fn serve(options: &Options, dict: Dictionary) -> ExitCode {
     if let Err(error) = daemon.announce(&dict) {
         eprintln!("AIRYMAX-IME status error={error}");
     }
-    match daemon.serve(Arc::new(dict)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("AIRYMAX-IME accept error={error}");
-            ExitCode::from(1)
-        }
+    if let Err(error) = daemon.serve(Arc::new(dict)) {
+        eprintln!("AIRYMAX-IME accept error={error}");
+        return ExitCode::from(1);
     }
+    ExitCode::SUCCESS
 }
 
 /// 装载词典；任何失败都降级为空词典并留下 `ime=no-dict`。

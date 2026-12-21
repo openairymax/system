@@ -230,11 +230,10 @@ impl Api {
             let Some(listener) = self.listener.as_ref() else {
                 return;
             };
-            match listener.accept() {
-                Ok((stream, _)) => self.welcome(stream),
-                Err(err) if err.kind() == ErrorKind::WouldBlock => return,
-                Err(_) => return,
-            }
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            self.welcome(stream);
         }
     }
 
