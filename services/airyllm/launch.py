@@ -81,9 +81,8 @@ def run(root: str | Path | None = None,
         :data:`EXIT_REFUSED`；降级启动照常进行，但先把降级原因与探测
         依据写进日志，避免用户以为在用加速后端。
     """
-    rows = accel.probe() if present is None else ()
-    result, argv, need = plan(root, present if present is not None
-                              else accel.present(rows))
+    rows = _rows(present)
+    result, argv, need = plan(root, _avail(present, rows))
     if not argv:
         return _fail(result, rows)
     if _refuse(need, check):
@@ -94,6 +93,20 @@ def run(root: str | Path | None = None,
     except OSError as exc:
         print(f"airy-llm: exec: {exc}", file=sys.stderr)
     return EXIT_UNAVAILABLE
+
+
+def _rows(present: frozenset[model.Backend] | None
+          ) -> tuple[accel.Observation, ...]:
+    if present is None:
+        return accel.probe()
+    return ()
+
+
+def _avail(present: frozenset[model.Backend] | None,
+           rows: tuple[accel.Observation, ...]) -> frozenset[model.Backend]:
+    if present is not None:
+        return present
+    return accel.present(rows)
 
 
 def _fail(result: model.Status, rows: tuple[accel.Observation, ...]) -> int:

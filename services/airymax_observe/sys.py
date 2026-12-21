@@ -299,8 +299,8 @@ def collect(units_text: str | None, journal_text: str | None,
     want = _read(manifest_text, declared)
     missing, extra = diff(want, have)
     return Survey(
-        units=tuple(name for name in units if name not in skip),
-        errors=tuple(err for err in errors if err.unit not in skip),
+        units=_kept(units, skip),
+        errors=_kept_errs(errors, skip),
         missing=missing,
         extra=extra,
         units_read=units_text is not None,
@@ -310,6 +310,15 @@ def collect(units_text: str | None, journal_text: str | None,
         have_n=len(have),
         budget=budget,
     )
+
+
+def _kept(names: tuple[str, ...], skip: frozenset[str]) -> tuple[str, ...]:
+    return tuple(name for name in names if name not in skip)
+
+
+def _kept_errs(errors: tuple[Err, ...],
+               skip: frozenset[str]) -> tuple[Err, ...]:
+    return tuple(err for err in errors if err.unit not in skip)
 
 
 def failed_units(text: str) -> tuple[str, ...]:

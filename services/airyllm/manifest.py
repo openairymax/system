@@ -39,13 +39,8 @@ def parse(payload: str) -> model.Manifest:
     if not isinstance(obj, dict):
         raise Failure("清单顶层必须是对象", model.Reason.NO_MANIFEST)
     _keys(obj, model.MANIFEST_FIELDS, model.Reason.NO_MANIFEST)
-    version = obj["schema"]
-    if not isinstance(version, int) or isinstance(version, bool) \
-            or version != model.SCHEMA_VERSION:
-        raise Failure(f"清单版本 {version!r} 不受支持",
-                      model.Reason.NO_MANIFEST)
     return model.Manifest(
-        schema=model.SCHEMA_VERSION,
+        schema=_schema(obj),
         name=_text(obj, "name"),
         version=_text(obj, "version"),
         quant=_text(obj, "quant"),
@@ -70,6 +65,15 @@ def load(path: Path) -> model.Manifest:
         raise Failure(f"清单不可读: {exc.strerror}",
                       model.Reason.MANIFEST_UNREADABLE) from exc
     return parse(text)
+
+
+def _schema(obj: dict) -> int:
+    version = obj["schema"]
+    if not isinstance(version, int) or isinstance(version, bool) \
+            or version != model.SCHEMA_VERSION:
+        raise Failure(f"清单版本 {version!r} 不受支持",
+                      model.Reason.NO_MANIFEST)
+    return model.SCHEMA_VERSION
 
 
 def _keys(obj: dict, fields: frozenset, reason: model.Reason) -> None:
@@ -112,11 +116,19 @@ def _backend(token) -> model.Backend:
         raise Failure(f"未知后端: {token!r}", model.Reason.NO_ACCEL) from exc
 
 
+def _asset_tuple(obj) -> tuple[model.Asset, ...]:
+    return tuple(_asset(item) for item in obj)
+
+
+def _paths(assets: tuple[model.Asset, ...]) -> list[str]:
+    return [asset.path for asset in assets]
+
+
 def _assets(obj) -> tuple[model.Asset, ...]:
     if not isinstance(obj, list) or not obj:
         raise Failure("assets 必须是非空列表", model.Reason.NO_MODEL)
-    assets = tuple(_asset(item) for item in obj)
-    paths = [asset.path for asset in assets]
+    assets = _asset_tuple(obj)
+    paths = _paths(assets)
     if len(set(paths)) != len(paths):
         raise Failure("assets 含重复路径", model.Reason.ASSET_CORRUPT)
     return assets

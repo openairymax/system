@@ -75,6 +75,10 @@ def _run(args: argparse.Namespace) -> int:
     return _rpm(path, args)
 
 
+def _label(kind: str) -> str:
+    return kind or "(无)"
+
+
 def _accept(args: argparse.Namespace) -> tuple[Path, str]:
     """校验入口参数，返回文件路径与归一化后缀。
 
@@ -86,7 +90,7 @@ def _accept(args: argparse.Namespace) -> tuple[Path, str]:
         raise Fault(f"不是可读文件: {path}")
     kind = path.suffix.lower()
     if kind not in (".deb", ".rpm"):
-        raise Fault(f"不认识的后缀 {kind or '(无)'}：只接受 .deb 与 .rpm",
+        raise Fault(f"不认识的后缀 {_label(kind)}：只接受 .deb 与 .rpm",
                     EXIT_USAGE)
     if kind == ".rpm" and args.ignore_scripts:
         raise Fault("--ignore-scripts 只对 .deb 有意义", EXIT_USAGE)

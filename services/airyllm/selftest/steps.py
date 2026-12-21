@@ -173,20 +173,21 @@ def _save(home: Path, want: model.Status) -> Result:
     return Result("status", True, f"state={want.state.value}")
 
 
+def _cause(reason: model.Reason | None) -> model.Reason:
+    return reason if reason is not None else model.Reason.NO_RUNTIME
+
+
 def _status(facts: Facts, rows: list[Result]) -> model.Status:
     bad = next((row for row in rows if not row.ok), None)
     if bad is not None:
-        reason = bad.reason if bad.reason is not None \
-            else model.Reason.NO_RUNTIME
         return model.Status(model.State.FAILED, model.Backend.CPU,
-                            reason, facts.digest)
+                            _cause(bad.reason), facts.digest)
     state = model.State.READY if facts.reason is None else model.State.DEGRADED
     return model.Status(state, facts.backend, facts.reason, facts.digest)
 
 
 def _blocked(names: tuple[str, ...], cause: Result) -> tuple[Result, ...]:
-    reason = cause.reason if cause.reason is not None \
-        else model.Reason.NO_RUNTIME
+    reason = _cause(cause.reason)
     return tuple(Result(name, False, f"blocked by {cause.name}", reason)
                  for name in names)
 

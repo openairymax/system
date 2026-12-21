@@ -160,10 +160,14 @@ def cmd_count(args: argparse.Namespace) -> int:
         _count_one("--text", args.text.encode("utf-8"), rows)
     for name in args.files:
         _count_one(name, _read(name), rows)
-    total = sum(row["cp"] for row in rows)
+    total = _total(rows)
     body = {"ok": True, "files": rows, "total": total}
     return emit(PROG, [], f"AIRYMAX-CHARSET-COUNT ok files={len(rows)} "
                 f"cp={total}", args.json, body)
+
+
+def _total(rows: list[dict]) -> int:
+    return sum(row["cp"] for row in rows)
 
 
 def _count_one(name: str, data: bytes, rows: list[dict]) -> None:
@@ -176,8 +180,7 @@ def _count_one(name: str, data: bytes, rows: list[dict]) -> None:
 def cmd_convert(args: argparse.Namespace) -> int:
     """把外源编码转成 UTF-8；只写目标字节，不假设调用方已做校验。"""
     cfg = _policy(args.conf)
-    if cfg is not None and args.src.lower() not in [
-            name.lower() for name in cfg.sources]:
+    if not _src_ok(cfg, args.src):
         raise Fault(f"编码不在允许入站清单: {args.src}", EXIT_POLICY)
     _codec(args.src)
     raw = sys.stdin.buffer.read() if args.inp is None else _read(args.inp)
@@ -189,6 +192,13 @@ def cmd_convert(args: argparse.Namespace) -> int:
     print(f"AIRYMAX-CHARSET-CONVERT ok from={args.src} "
           f"bytes={len(out)} cp={cp}", file=sys.stderr)
     return EXIT_OK
+
+
+def _src_ok(cfg: object, src: str) -> bool:
+    if cfg is None:
+        return True
+    allowed = [name.lower() for name in cfg.sources]
+    return src.lower() in allowed
 
 
 def _codec(name: str) -> None:

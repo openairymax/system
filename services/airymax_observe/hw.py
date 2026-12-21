@@ -173,15 +173,21 @@ def _entry(spec: Spec, path: Path) -> Entry:
                  _driver(path))
 
 
-def _state(spec: Spec, path: Path) -> str:
+def _pick(spec: Spec, path: Path) -> str:
     for candidate in spec.state:
         text = sysfs.read_text(path / candidate)
-        if not text:
-            continue
-        if spec.name == "cpu":
-            return "offline" if text == "0" else "online"
+        if text:
+            return text
+    return ""
+
+
+def _state(spec: Spec, path: Path) -> str:
+    text = _pick(spec, path)
+    if not text:
+        return "online" if spec.name == "cpu" else "present"
+    if spec.name != "cpu":
         return text
-    return "online" if spec.name == "cpu" else "present"
+    return "offline" if text == "0" else "online"
 
 
 def _radio(path: Path) -> Entry:

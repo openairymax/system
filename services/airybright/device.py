@@ -123,16 +123,21 @@ def _scan(root: str, kind: str) -> tuple[Device, ...]:
     return tuple(dev for dev in found if dev is not None)
 
 
+def _kbd_skip(name: str, kind: str) -> bool:
+    return kind == KBD and KBD_SUFFIX not in name.lower()
+
+
 def _build(path: Path, name: str, kind: str) -> Device | None:
     maximum = read_int(path / "max_brightness")
     if maximum is None or maximum <= 0:
         return None
-    if kind == KBD and KBD_SUFFIX not in name.lower():
+    if _kbd_skip(name, kind):
         return None
+    kind_text = read_text(path / "type") or LEDS
     return Device(
         name=name,
         kind=kind,
-        type=read_text(path / "type") or LEDS,
+        type=kind_text,
         maximum=maximum,
         current=read_int(path / "brightness"),
         actual=read_int(path / "actual_brightness"),

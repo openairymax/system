@@ -106,11 +106,10 @@ def collect(mods: Iterable[str], log: str,
     modinfo 的输出，两者都不再排序：现场报告要能按「谁先起来的」读。
     """
     lookup = expect or expected
-    have = {_name(raw) for raw in _hits(_PASS, log)}
-    lost = {_name(raw) for raw in _hits(_FAIL, log)}
-    items = [Item(mod, name, _state(_name(name), have, lost))
-             for mod in mods for name in lookup(mod)]
-    return Survey(tuple(items), _warns(log))
+    have = _names(log, _PASS)
+    lost = _names(log, _FAIL)
+    items = _states(mods, lookup, have, lost)
+    return Survey(items, _warns(log))
 
 
 def expected(module: str) -> tuple[str, ...]:
@@ -168,13 +167,30 @@ def _state(want: str, have: set[str], lost: set[str]) -> str:
     return LOADED if want in have else UNKNOWN
 
 
+def _names(log: str, pats: Sequence[re.Pattern]) -> set[str]:
+    return {_name(raw) for raw in _hits(pats, log)}
+
+
+def _states(mods: Iterable[str], lookup: Callable[[str], Sequence[str]],
+            have: set[str], lost: set[str]) -> tuple[Item, ...]:
+    items: list[Item] = []
+    for mod in mods:
+        for name in lookup(mod):
+            items.append(Item(mod, name, _state(_name(name), have, lost)))
+    return tuple(items)
+
+
+def _hint(text: str) -> bool:
+    return any(p.search(text) for p in _HINTS)
+
+
 def _warns(log: str) -> tuple[str, ...]:
     seen: set[str] = set()
     out: list[str] = []
     for line in log.splitlines():
         text = line.strip()
         key = _STAMP.sub("", text)
-        if text and key not in seen and any(p.search(text) for p in _HINTS):
+        if text and key not in seen and _hint(text):
             seen.add(key)
             out.append(text)
     return tuple(out)

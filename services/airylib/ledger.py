@@ -46,6 +46,14 @@ def append_line(path: str | Path, obj: Any,
     return target
 
 
+def _parse_line(line: str) -> dict[str, Any] | None:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def read_rows(path: str | Path, limit: int = 50) -> list[Any]:
     """逐行读回 JSON 对象，坏行跳过；limit<=0 表示不限条数。"""
     target = Path(path)
@@ -53,11 +61,8 @@ def read_rows(path: str | Path, limit: int = 50) -> list[Any]:
         return []
     rows = []
     for line in target.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
+        row = _parse_line(line)
+        if row is not None:
             rows.append(row)
     return rows[-limit:] if limit > 0 else rows
 
