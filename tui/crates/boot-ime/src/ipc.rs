@@ -200,13 +200,21 @@ pub enum IpcError {
 
 impl fmt::Display for IpcError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Long => out.write_str("消息超过 64 KiB"),
-            Self::Empty => out.write_str("会话标识为空"),
-            Self::Json => out.write_str("消息不是合法 JSON"),
-            Self::Eof => out.write_str("对端已关闭"),
-            Self::Io(error) => write!(out, "读写失败: {error}"),
+        if let Self::Io(error) = self {
+            return write!(out, "读写失败: {error}");
         }
+        let cases = [
+            (Self::Long, "消息超过 64 KiB"),
+            (Self::Empty, "会话标识为空"),
+            (Self::Json, "消息不是合法 JSON"),
+            (Self::Eof, "对端已关闭"),
+        ];
+        let this = std::mem::discriminant(self);
+        let text = cases
+            .iter()
+            .find_map(|&(case, text)| (std::mem::discriminant(&case) == this).then_some(text))
+            .unwrap_or_default();
+        out.write_str(text)
     }
 }
 

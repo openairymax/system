@@ -58,11 +58,7 @@ impl Options {
 
     /// 落一个参数；取值缺失或越界都由被调用的解析器报错。
     fn apply<I: Iterator<Item = String>>(&mut self, arg: &str, args: &mut I) -> Result<(), String> {
-        if matches!(arg, "-h" | "--help") {
-            self.help = true;
-            return Ok(());
-        }
-        if self.apply_path(arg, args)? || self.apply_value(arg, args)? {
+        if self.apply_option(arg, args)? || self.apply_value(arg, args)? {
             return Ok(());
         }
         Err(format!("未知参数: {arg}"))
@@ -86,12 +82,16 @@ impl Options {
         Ok(true)
     }
 
-    /// 路径型参数单独一组，`false` 表示不是这三项之一。
-    fn apply_path<I: Iterator<Item = String>>(
+    /// 帮助开关与路径型参数，`false` 表示不是这四项之一。
+    fn apply_option<I: Iterator<Item = String>>(
         &mut self,
         arg: &str,
         args: &mut I,
     ) -> Result<bool, String> {
+        if matches!(arg, "-h" | "--help") {
+            self.help = true;
+            return Ok(true);
+        }
         let slot = [
             ("--socket", &mut self.socket),
             ("--model-dir", &mut self.model_dir),

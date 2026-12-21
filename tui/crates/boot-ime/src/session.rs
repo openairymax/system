@@ -105,6 +105,9 @@ pub struct Session<'d> {
     open: bool,
 }
 
+/// 按帧类别分派的动作签名。
+type FrameAct<'d> = fn(&mut Session<'d>, &Frame) -> Result<Effect, SessError>;
+
 impl<'d> Session<'d> {
     /// 建立会话；空标识直接拒绝。
     pub fn open(dict: &'d Dictionary, id: impl Into<String>) -> Result<Self, SessError> {
@@ -178,18 +181,19 @@ impl<'d> Session<'d> {
 
     /// 按消息类别推进状态。
     fn step(&mut self, frame: &Frame) -> Result<Effect, SessError> {
-        match frame.msg {
-            Msg::Open => Ok(Effect::Idle),
-            Msg::Key => self.press(frame),
-            Msg::Select => self.pick(frame),
-            Msg::Commit => Ok(self.commit()),
-            Msg::Reset => Ok(self.reset()),
-            Msg::Close => {
-                self.open = false;
-                self.pending.clear();
+        let actions: [FrameAct<'d>; 6] = [
+            |_, _| Ok(Effect::Idle),
+            |session, frame| session.press(frame),
+            |session, frame| session.pick(frame),
+            |session, _| Ok(session.commit()),
+            |session, _| Ok(session.reset()),
+            |session, _| {
+                session.open = false;
+                session.pending.clear();
                 Ok(Effect::Closed)
-            }
-        }
+            },
+        ];
+        actions[frame.msg as usize](self, frame)
     }
 
     /// 一键一字母；大写折成小写，其余一律拒绝。

@@ -86,10 +86,7 @@ impl Daemon {
     pub fn serve(&self, dict: Arc<Dictionary>) -> io::Result<()> {
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => {
-                    let dict = Arc::clone(&dict);
-                    thread::spawn(move || handle(stream, &dict));
-                }
+                Ok((stream, _)) => spawn_conn(Arc::clone(&dict), stream),
                 Err(error) => {
                     if error.kind() != io::ErrorKind::Interrupted {
                         return Err(error);
@@ -98,6 +95,11 @@ impl Daemon {
             }
         }
     }
+}
+
+/// 独立线程接管一条连接。
+fn spawn_conn(dict: Arc<Dictionary>, stream: UnixStream) {
+    thread::spawn(move || handle(stream, &dict));
 }
 
 /// 词典状态文件：与套接字同目录，客户端据此认出 `ime=no-dict`。

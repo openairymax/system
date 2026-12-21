@@ -102,12 +102,8 @@ pub struct Decoder {
     buf: Vec<u8>,
 }
 
-/// `Decoder::take` 的三种结局；`Wait` 表示要等更多字节。
-enum Taken {
-    Event(KeyEvent),
-    Skip,
-    Wait,
-}
+/// 当前字节仍不足以定下键时的等待标记。
+struct Wait;
 
 impl Decoder {
     /// 新建空解码器。
@@ -118,12 +114,8 @@ impl Decoder {
     /// 喂入一段字节，把已能定下来的键按到达顺序追加到 `out`。
     pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<KeyEvent>) {
         self.buf.extend_from_slice(bytes);
-        loop {
-            match self.take() {
-                Taken::Event(event) => out.push(event),
-                Taken::Skip => {}
-                Taken::Wait => break,
-            }
+        while let Ok(Some(event)) = self.take() {
+            out.push(event);
         }
         if self.buf.len() > MAX_PENDING {
             self.buf.clear();
@@ -143,24 +135,32 @@ impl Decoder {
         self.buf.len()
     }
 
-    fn take(&mut self) -> Taken {
+    fn take(&mut self) -> Result<Option<KeyEvent>, Wait> {
+        loop {
+            if let Some(event) = self.one()? {
+                return Ok(Some(event));
+            }
+        }
+    }
+
+    fn one(&mut self) -> Result<Option<KeyEvent>, Wait> {
         let Some(&first) = self.buf.first() else {
-            return Taken::Wait;
+            return Err(Wait);
         };
         if first != 0x1b {
             self.buf.remove(0);
-            return key::key_byte(first).map_or(Taken::Skip, Taken::Event);
+            return Ok(key::key_byte(first));
         }
         match decode(&self.buf) {
             Step::Key { event, used } => {
                 self.buf.drain(..used);
-                Taken::Event(event)
+                Ok(Some(event))
             }
             Step::Unknown { used } => {
                 self.buf.drain(..used);
-                Taken::Skip
+                Ok(None)
             }
-            Step::NeedMore => Taken::Wait,
+            Step::NeedMore => Err(Wait),
         }
     }
 }
