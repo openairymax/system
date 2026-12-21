@@ -44,16 +44,19 @@ def _dump(obj: Any) -> None:
           flush=True)
 
 
-def _request(sock_path: str, obj: dict[str, Any]) -> dict[str, Any]:
+def _send(sock_path: str, obj: dict[str, Any]) -> bytes:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(5)
             sock.connect(sock_path)
             sock.sendall(json.dumps(obj, ensure_ascii=False).encode() + b"\n")
             with sock.makefile("rb") as handle:
-                line = handle.readline()
+                return handle.readline()
     except OSError as exc:
         raise BadEvent(f"daemon unreachable: {exc}") from exc
+
+
+def _parse_reply(line: bytes) -> dict[str, Any]:
     if not line:
         raise BadEvent("daemon closed the connection")
     try:
@@ -65,6 +68,10 @@ def _request(sock_path: str, obj: dict[str, Any]) -> dict[str, Any]:
     if "error" in reply:
         raise Remote(str(reply["error"]))
     return reply
+
+
+def _request(sock_path: str, obj: dict[str, Any]) -> dict[str, Any]:
+    return _parse_reply(_send(sock_path, obj))
 
 
 def _since(text: str) -> int:

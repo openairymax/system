@@ -15,7 +15,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from airylib.ledger import FILE_MODE, atomic_write, compact
 
@@ -59,6 +59,10 @@ class Store:
             return []
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
+        return self._rows(path, doc)
+
+    @staticmethod
+    def _rows(path: Path, doc: Any) -> list[dict[str, Any]]:
         if not isinstance(doc, Mapping) or doc.get("schema") != SCHEMA:
             raise ValueError(f"{path}: unsupported schema")
         rows = doc.get("alerts")
@@ -118,6 +122,16 @@ class Store:
                 break
         return out
 
+    def _lines(self, path: Path) -> Iterator[dict[str, Any]]:
+        try:
+            handle = path.open("r", encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        with handle:
+            for lineno, line in enumerate(handle, 1):
+                if line.strip():
+                    yield self._row(path, lineno, line)
+
     def _collect(
         self,
         path: Path,
@@ -126,20 +140,12 @@ class Store:
         limit: int,
         out: list[dict[str, Any]],
     ) -> None:
-        try:
-            handle = path.open("r", encoding="utf-8")
-        except OSError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-        with handle:
-            for lineno, line in enumerate(handle, 1):
-                if not line.strip():
-                    continue
-                row = self._row(path, lineno, line)
-                if not self._keep(row, want, since_ns):
-                    continue
-                out.append(row)
-                if len(out) >= limit:
-                    return
+        for row in self._lines(path):
+            if not self._keep(row, want, since_ns):
+                continue
+            out.append(row)
+            if len(out) >= limit:
+                return
 
     @staticmethod
     def _row(path: Path, lineno: int, line: str) -> dict[str, Any]:

@@ -101,25 +101,32 @@ def _label_pairs(value: Any) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(_label_of(key, val) for key, val in value.items()))
 
 
+def _match_code(value: Any) -> int:
+    need(isinstance(value, int) and not isinstance(value, bool),
+         "match.code must be an integer", RuleError)
+    need(0 <= value <= CODE_MAX, f"match.code out of range: {value}", RuleError)
+    return value
+
+
+def _match_fields(value: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "source" in value:
+        out["source"] = _wrap(source_of, value["source"])
+    if "code" in value:
+        out["code"] = _match_code(value["code"])
+    if "severity" in value:
+        out["severity"] = _wrap(Severity.parse, value["severity"])
+    out["labels"] = _label_pairs(value.get("labels"))
+    return out
+
+
 def _parse_match(value: Any) -> dict[str, Any]:
     if value is None:
         return {}
     need(isinstance(value, Mapping), "match must be an object", RuleError)
     extra = set(value) - _MATCH_KEYS
     need(not extra, f"unknown match keys: {sorted(extra)}", RuleError)
-    out: dict[str, Any] = {}
-    if "source" in value:
-        out["source"] = _wrap(source_of, value["source"])
-    if "code" in value:
-        code = value["code"]
-        need(isinstance(code, int) and not isinstance(code, bool),
-             "match.code must be an integer", RuleError)
-        need(0 <= code <= CODE_MAX, f"match.code out of range: {code}", RuleError)
-        out["code"] = code
-    if "severity" in value:
-        out["severity"] = _wrap(Severity.parse, value["severity"])
-    out["labels"] = _label_pairs(value.get("labels"))
-    return out
+    return _match_fields(value)
 
 
 def _parse_rule(obj: Any, where: str) -> Rule:
@@ -166,22 +173,33 @@ def _load_file(path: Path) -> tuple[Rule, ...]:
     )
 
 
-def load_rules(paths: Iterable[str | Path] | str | Path) -> tuple[Rule, ...]:
+def _dir_rules(base: Path, seen: set[str]) -> list[Rule]:
+    out: list[Rule] = []
+    for path in sorted(base.glob("*.json")):
+        for rule in _load_file(path):
+            need(rule.name not in seen,
+                 f"duplicate rule name: {rule.name}", RuleError)
+            seen.add(rule.name)
+            out.append(rule)
+    return out
+
+
+def _rule_dirs(paths: Iterable[str | Path] | str | Path) -> list[Path]:
     if isinstance(paths, (str, Path)):
         paths = (paths,)
-    out: list[Rule] = []
-    seen: set[str] = set()
-    found = False
+    dirs: list[Path] = []
     for item in paths:
         base = Path(item)
-        if not base.is_dir():
-            continue
-        found = True
-        for path in sorted(base.glob("*.json")):
-            for rule in _load_file(path):
-                need(rule.name not in seen,
-                     f"duplicate rule name: {rule.name}", RuleError)
-                seen.add(rule.name)
-                out.append(rule)
-    need(found, "no rules directory found", RuleError)
+        if base.is_dir():
+            dirs.append(base)
+    return dirs
+
+
+def load_rules(paths: Iterable[str | Path] | str | Path) -> tuple[Rule, ...]:
+    dirs = _rule_dirs(paths)
+    need(dirs, "no rules directory found", RuleError)
+    out: list[Rule] = []
+    seen: set[str] = set()
+    for base in dirs:
+        out.extend(_dir_rules(base, seen))
     return tuple(out)

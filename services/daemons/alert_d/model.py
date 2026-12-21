@@ -52,17 +52,25 @@ class Severity(IntEnum):
     CRITICAL = 2
 
     @classmethod
-    def parse(cls, value: Any) -> "Severity":
-        if isinstance(value, cls):
-            return value
-        if isinstance(value, str):
-            key = value.strip().upper()
-            if key in cls.__members__:
-                return cls[key]
+    def _from_text(cls, value: str) -> "Severity":
+        key = value.strip().upper()
+        need(key in cls.__members__, f"bad severity: {value!r}", BadEvent)
+        return cls[key]
+
+    @classmethod
+    def _from_int(cls, value: Any) -> "Severity":
         if isinstance(value, int) and not isinstance(value, bool):
             need(0 <= value <= cls.CRITICAL, f"bad severity: {value!r}", BadEvent)
             return cls(value)
         raise BadEvent(f"bad severity: {value!r}")
+
+    @classmethod
+    def parse(cls, value: Any) -> "Severity":
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            return cls._from_text(value)
+        return cls._from_int(value)
 
     @property
     def label(self) -> str:
@@ -86,8 +94,13 @@ SOURCES = {
 _SOURCE_ID = {name: sid for sid, name in SOURCES.items()}
 
 
-def source_of(value: Any) -> int:
-    need(not isinstance(value, bool), "source must not be a boolean", BadEvent)
+def _digit_source(key: str) -> int | None:
+    if key.isdigit() and int(key) in SOURCES:
+        return int(key)
+    return None
+
+
+def _named_source(value: Any) -> int | None:
     if isinstance(value, int):
         need(value in SOURCES, f"unknown source id: {value}", BadEvent)
         return value
@@ -95,8 +108,15 @@ def source_of(value: Any) -> int:
         key = value.strip()
         if key in _SOURCE_ID:
             return _SOURCE_ID[key]
-        if key.isdigit() and int(key) in SOURCES:
-            return int(key)
+        return _digit_source(key)
+    return None
+
+
+def source_of(value: Any) -> int:
+    need(not isinstance(value, bool), "source must not be a boolean", BadEvent)
+    found = _named_source(value)
+    if found is not None:
+        return found
     raise BadEvent(f"unknown source: {value!r}")
 
 

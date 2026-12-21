@@ -235,23 +235,10 @@ class Server:
             self._reply(conn, out)
 
     def _dispatch(self, kind: str, msg: dict[str, Any], now: int):
-        if kind == "alert":
-            return self.engine.ingest(AlertEvent.build(msg, time.time_ns()), now)
-        if kind == "recover":
-            return self.engine.recover(AlertEvent.build(msg, time.time_ns()), now)
-        if kind == "ack":
-            return self.engine.ack(
-                str(msg.get("alert_id", "")),
-                str(msg.get("operator", "")),
-                str(msg.get("comment", "")),
-                now,
-            )
-        if kind == "status":
-            return None
-        if kind == "reload":
-            self.want_reload = True
-            return []
-        raise BadEvent(f"unknown kind: {kind}")
+        handler = _HANDLERS.get(kind)
+        if handler is None:
+            raise BadEvent(f"unknown kind: {kind}")
+        return handler(self, msg, now)
 
     def _reply(self, conn: socket.socket, obj: Any) -> None:
         try:
@@ -265,15 +252,18 @@ class Server:
             return True
         return False
 
+    def _emit_one(self, act: Any) -> bool:
+        print(json.dumps(act.to_json(), ensure_ascii=False, separators=(",", ":")),
+              flush=True)
+        dirty = self._archive(act)
+        if act.kind in PUSH and act.alert is not None:
+            self._push(act)
+        return dirty
+
     def _emit(self, acts: list[Any], now: int) -> None:
         dirty = False
         for act in acts:
-            print(json.dumps(act.to_json(), ensure_ascii=False, separators=(",", ":")),
-                  flush=True)
-            if self._archive(act):
-                dirty = True
-            if act.kind in PUSH and act.alert is not None:
-                self._push(act)
+            dirty = self._emit_one(act) or dirty
         if dirty:
             self.store.save(self.engine.active.values())
         self._save(now, force=dirty)
@@ -319,6 +309,41 @@ class Server:
             pass
         self._save(time.monotonic_ns(), force=True)
         sd_notify("STOPPING=1")
+
+
+def _on_alert(server: "Server", msg: dict[str, Any], now: int):
+    return server.engine.ingest(AlertEvent.build(msg, time.time_ns()), now)
+
+
+def _on_recover(server: "Server", msg: dict[str, Any], now: int):
+    return server.engine.recover(AlertEvent.build(msg, time.time_ns()), now)
+
+
+def _on_ack(server: "Server", msg: dict[str, Any], now: int):
+    return server.engine.ack(
+        str(msg.get("alert_id", "")),
+        str(msg.get("operator", "")),
+        str(msg.get("comment", "")),
+        now,
+    )
+
+
+def _on_status(server: "Server", msg: dict[str, Any], now: int):
+    return None
+
+
+def _on_reload(server: "Server", msg: dict[str, Any], now: int):
+    server.want_reload = True
+    return []
+
+
+_HANDLERS = {
+    "alert": _on_alert,
+    "recover": _on_recover,
+    "ack": _on_ack,
+    "status": _on_status,
+    "reload": _on_reload,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
