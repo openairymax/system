@@ -109,10 +109,10 @@ def cmd_ingest(args: argparse.Namespace, store: Store) -> int:
             daemons=plan["daemons"],
         )
         made.append(inc.incident_id)
-    if getattr(args, "json", False):
-        print(_dump({"created": made, "skipped": len(rows) - len(made)}))
-    else:
-        print(f"新建 {len(made)} 条：{' '.join(made)}" if made else "无新告警")
+    text = next(filter(None, (
+        f"新建 {len(made)} 条：{' '.join(made)}" * bool(made), "无新告警")))
+    payload = _dump({"created": made, "skipped": len(rows) - len(made)})
+    print((text, payload)[bool(getattr(args, "json", False))])
     return OK
 
 

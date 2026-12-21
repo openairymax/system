@@ -340,7 +340,8 @@ def main(argv: Any = None) -> int:
         if args.log_dir:
             os.environ["AIRY_MEMORY_LOGDIR"] = str(args.log_dir)
         store = Store(args.root, int(cfg["l3_block_kb"]))
-        return int(args.handler(Ctx(store, cfg), args) or 0)
+        code = next(filter(None, (args.handler(Ctx(store, cfg), args),)), 0)
+        return int(code)
     except BadMemory as exc:
         print(f"airy-memory: {exc}", file=sys.stderr)
         return int(getattr(exc, "code", 3))

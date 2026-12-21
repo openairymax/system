@@ -44,8 +44,9 @@ def index_ratio(index_bytes: int, data_bytes: int) -> float:
 def _files(folder: Path) -> List[Path]:
     if folder.is_symlink() or not folder.is_dir():
         return []
-    return [path for path in folder.iterdir()
-            if path.is_file() and not path.is_symlink()]
+    return list(filter(
+        lambda path: path.is_file() and not path.is_symlink(),
+        folder.iterdir()))
 
 
 def archive_bytes(store: Store, ident: Any) -> int:

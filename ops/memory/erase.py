@@ -23,6 +23,7 @@ import json
 import os
 import random
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -70,25 +71,23 @@ def random_fill(size: int, rng: Optional[random.Random] = None) -> bytes:
 def overwrite_file(path: Path, fills: List[Fill]) -> int:
     """按给定填充序列逐遍覆写并 fsync，返回实际写入字节数。"""
     need(bool(fills), "覆写至少需要一遍填充", BadInput)
-    fd = -1
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
-        size = os.fstat(fd).st_size
-        for fill in fills:
-            os.lseek(fd, 0, os.SEEK_SET)
-            done = 0
-            while done < size:
-                part = fill(min(CHUNK, size - done))
-                os.write(fd, part)
-                done += len(part)
-            os.fsync(fd)
-    except OSError as exc:
-        if exc.errno in (errno.EACCES, errno.EPERM):
-            raise BadPerm(f"无权覆写: {path}") from exc
-        raise BadStore(f"覆写失败: {path}: {exc}") from exc
-    finally:
-        if fd >= 0:
-            os.close(fd)
+    with ExitStack() as stack:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            size = os.fstat(fd).st_size
+            for fill in fills:
+                os.lseek(fd, 0, os.SEEK_SET)
+                done = 0
+                while done < size:
+                    part = fill(min(CHUNK, size - done))
+                    os.write(fd, part)
+                    done += len(part)
+                os.fsync(fd)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                raise BadPerm(f"无权覆写: {path}") from exc
+            raise BadStore(f"覆写失败: {path}: {exc}") from exc
     return size * len(fills)
 
 
