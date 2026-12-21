@@ -96,6 +96,13 @@ def _tables(body: str | None) -> tuple[Table, ...]:
     return tuple(row for row in rows if row is not None)
 
 
+def _ints(items: list[str]) -> list[int] | None:
+    try:
+        return [int(item, 10) for item in items]
+    except ValueError:
+        return None
+
+
 def _table(line: str) -> Table | None:
     """解析一行决策表；列数不符或数字非法即丢弃该行。"""
     text = line.strip()
@@ -104,11 +111,20 @@ def _table(line: str) -> Table | None:
     parts = text.split()
     if len(parts) != TABLE_FIELDS:
         return None
-    try:
-        values = [int(item, 10) for item in parts[2:]]
-    except ValueError:
+    values = _ints(parts[2:])
+    if values is None:
         return None
     return Table(parts[0], parts[1], *values)
+
+
+def _stc_row(line: str) -> tuple[str, int] | None:
+    parts = line.split()
+    if len(parts) != 2:
+        return None
+    try:
+        return parts[0], int(parts[1], 10)
+    except ValueError:
+        return None
 
 
 def _stc(body: str | None) -> tuple[int | None, tuple[tuple[str, int], ...]]:
@@ -118,15 +134,11 @@ def _stc(body: str | None) -> tuple[int | None, tuple[tuple[str, int], ...]]:
     total = None
     policies: list[tuple[str, int]] = []
     for line in body.splitlines():
-        parts = line.split()
-        if len(parts) != 2:
+        row = _stc_row(line)
+        if row is None:
             continue
-        try:
-            count = int(parts[1], 10)
-        except ValueError:
-            continue
-        if parts[0] == STC_TOTAL:
-            total = count
+        if row[0] == STC_TOTAL:
+            total = row[1]
         else:
-            policies.append((parts[0], count))
+            policies.append(row)
     return total, tuple(policies)

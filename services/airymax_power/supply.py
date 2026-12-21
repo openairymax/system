@@ -60,6 +60,10 @@ class Source(Enum):
     UNKNOWN = "unknown"
 
 
+def _battery(battery: bool) -> Source:
+    return Source.BATTERY if battery else Source.UNKNOWN
+
+
 def detect(policy: Policy) -> Source:
     """判定当前供电来源；没有 power_supply 的机器返回 UNKNOWN。"""
     mains, battery, charging, draining = _scan(policy)
@@ -67,7 +71,7 @@ def detect(policy: Policy) -> Source:
         return Source.WEAK
     if mains or charging:
         return Source.AC
-    return Source.BATTERY if battery else Source.UNKNOWN
+    return _battery(battery)
 
 
 def _batt(entry: Path, charging: bool,
@@ -90,14 +94,21 @@ def _scan(policy: Policy) -> tuple[bool, bool, bool, bool]:
     return mains, battery, charging, draining
 
 
+def _pct(entry: Path) -> int | None:
+    level = sysfs.read_int(entry / "capacity")
+    if level is None or not 0 <= level <= 100:
+        return None
+    return level
+
+
 def charge(policy: Policy) -> int | None:
     """取最低的一块电池电量百分比；没有可读电池时返回 None。"""
     levels = []
     for entry in _entries(policy):
         if sysfs.read_text(entry / "type") != BATTERY:
             continue
-        level = sysfs.read_int(entry / "capacity")
-        if level is not None and 0 <= level <= 100:
+        level = _pct(entry)
+        if level is not None:
             levels.append(level)
     return min(levels) if levels else None
 

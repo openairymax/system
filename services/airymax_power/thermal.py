@@ -125,6 +125,13 @@ class Thermal:
         return max(live, key=lambda zone: (zone.severity.rank, zone.temp))
 
 
+_MARGINS = (
+    (CRITICAL_MARGIN, Severity.CRITICAL),
+    (HOT_MARGIN, Severity.HOT),
+    (WARN_MARGIN, Severity.WARN),
+)
+
+
 def grade(temp: int | None, critical: int | None) -> Severity:
     """按本热区的 critical 门限分级；没有门限时退回绝对温标。"""
     if temp is None:
@@ -132,12 +139,9 @@ def grade(temp: int | None, critical: int | None) -> Severity:
     if critical is None:
         return _abs(temp)
     margin = critical - temp
-    if margin <= CRITICAL_MARGIN:
-        return Severity.CRITICAL
-    if margin <= HOT_MARGIN:
-        return Severity.HOT
-    if margin <= WARN_MARGIN:
-        return Severity.WARN
+    for limit, level in _MARGINS:
+        if margin <= limit:
+            return level
     return Severity.OK
 
 
@@ -179,6 +183,15 @@ def _rank(zone: Zone) -> tuple[int, int, str]:
     return (-zone.severity.rank, -zone.temp, zone.name)
 
 
+def _zone(entry: Path) -> Zone | None:
+    temp = sysfs.read_int(entry / "temp")
+    if temp is None or not FLOOR <= temp <= CEIL:
+        return None
+    name = sysfs.read_text(entry / "type") or entry.name
+    mode = sysfs.read_text(entry / "mode")
+    return Zone(name, temp, _limit(entry), mode)
+
+
 def _zones(root: Path) -> list[Zone]:
     try:
         entries = sorted(root.glob("thermal_zone*"), key=sysfs.order)
@@ -186,12 +199,9 @@ def _zones(root: Path) -> list[Zone]:
         return []
     zones = []
     for entry in entries:
-        temp = sysfs.read_int(entry / "temp")
-        if temp is None or not FLOOR <= temp <= CEIL:
-            continue
-        name = sysfs.read_text(entry / "type") or entry.name
-        mode = sysfs.read_text(entry / "mode")
-        zones.append(Zone(name, temp, _limit(entry), mode))
+        zone = _zone(entry)
+        if zone is not None:
+            zones.append(zone)
     return zones
 
 

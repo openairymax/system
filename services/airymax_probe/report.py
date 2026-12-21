@@ -103,10 +103,13 @@ class Report:
             return State.BLOCKED
         return State.PARTIAL if self._weak() else State.OK
 
+    def _reason(self, reason: str) -> bool:
+        return any(item.reason == reason for item in self.events)
+
     @property
     def hint(self) -> str:
         """结论的处置建议；按首个成立的原因给出，不按状态笼统归类。"""
-        if any(item.reason == DENIED for item in self.events):
+        if self._reason(DENIED):
             return DENIED_HINT
         if self.readable == 0:
             return BLOCKED_HINT

@@ -64,6 +64,10 @@ class Sample:
         return dict(self.counts).get(name, 0)
 
 
+def _state_of(counts: Sequence[tuple[str, int]]) -> str:
+    return OK if any(c for _, c in counts) else IDLE
+
+
 def record(root: Path, window: float, names: Sequence[str]) -> Sample:
     """在 tracefs 根下开一个窗口，返回窗口内各事件的出现次数。"""
     trace = Path(root)
@@ -80,8 +84,19 @@ def record(root: Path, window: float, names: Sequence[str]) -> Sample:
     if body is None:
         return Sample(window, (), UNAVAILABLE, "unreadable")
     counts = _counts(body, names)
-    state = OK if any(c for _, c in counts) else IDLE
-    return Sample(window, counts, state, None, _written(body))
+    return Sample(window, counts, _state_of(counts), None, _written(body))
+
+
+def _enable(
+    trace: Path, names: Sequence[str], prev: dict[str, str]
+) -> str | None:
+    for name in names:
+        node = trace / EVENTS_DIR.format(name)
+        prev[name] = files.text(node) or "0"
+        error = files.write(node, "1")
+        if error is not None:
+            return error
+    return None
 
 
 def _arm(
@@ -90,12 +105,9 @@ def _arm(
     """启用事件并清空缓冲；返回原始 enable 值、原 tracing_on 与首个失败原因。"""
     on = files.text(trace / ON_FILE) or "0"
     prev: dict[str, str] = {}
-    for name in names:
-        node = trace / EVENTS_DIR.format(name)
-        prev[name] = files.text(node) or "0"
-        error = files.write(node, "1")
-        if error is not None:
-            return prev, on, error
+    error = _enable(trace, names, prev)
+    if error is not None:
+        return prev, on, error
     error = files.clear(trace / TRACE_FILE)
     if error is not None:
         return prev, on, error

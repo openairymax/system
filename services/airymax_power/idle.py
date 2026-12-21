@@ -73,6 +73,15 @@ def _cpus(policy: Policy) -> list[tuple[str, tuple[_State, ...]]]:
     return [(entry.name, _states(entry)) for entry in entries]
 
 
+def _read_state(entry: Path) -> _State | None:
+    name = sysfs.read_text(entry / "name")
+    latency = sysfs.read_int(entry / "latency")
+    disable = sysfs.read_int(entry / DISABLE)
+    if name is None or latency is None or disable is None:
+        return None
+    return _State(name, latency, bool(disable), entry / DISABLE)
+
+
 def _states(cpu: Path) -> tuple[_State, ...]:
     """读一个核的全部空闲态；缺字段的条目跳过，不猜默认值。"""
     try:
@@ -81,13 +90,9 @@ def _states(cpu: Path) -> tuple[_State, ...]:
         return ()
     states = []
     for entry in dirs:
-        name = sysfs.read_text(entry / "name")
-        latency = sysfs.read_int(entry / "latency")
-        disable = sysfs.read_int(entry / DISABLE)
-        if name is None or latency is None or disable is None:
-            continue
-        states.append(_State(name, latency, bool(disable),
-                             entry / DISABLE))
+        state = _read_state(entry)
+        if state is not None:
+            states.append(state)
     return tuple(states)
 
 
@@ -113,8 +118,13 @@ def _landed(states: tuple[_State, ...], cap: bool) -> bool:
                for state in states)
 
 
+def _desired(state: _State, cap: bool) -> str | None:
+    if cap:
+        return "1" if state.latency > BUDGET_US and not state.disabled else None
+    return "0" if state.disabled else None
+
+
 def _push(state: _State, cap: bool) -> None:
-    if cap and not state.disabled and state.latency > BUDGET_US:
-        sysfs.write_text(state.path, "1")
-    elif not cap and state.disabled:
-        sysfs.write_text(state.path, "0")
+    value = _desired(state, cap)
+    if value is not None:
+        sysfs.write_text(state.path, value)

@@ -61,14 +61,18 @@ def _run(args: argparse.Namespace) -> Report:
     return probe.status(paths)
 
 
+def _pick(want: str | None, base: str) -> str:
+    return want or base
+
+
 def _paths(args: argparse.Namespace) -> Paths:
     base = defaults()
     return Paths(
-        tracefs=args.tracefs or base.tracefs,
-        policy=args.policy or base.policy,
-        agentrt=args.agentrt or base.agentrt,
-        cap=args.cap or base.cap,
-        stc=args.stc or base.stc,
+        tracefs=_pick(args.tracefs, base.tracefs),
+        policy=_pick(args.policy, base.policy),
+        agentrt=_pick(args.agentrt, base.agentrt),
+        cap=_pick(args.cap, base.cap),
+        stc=_pick(args.stc, base.stc),
     )
 
 
