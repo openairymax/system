@@ -213,10 +213,15 @@ def _wanted(args: argparse.Namespace, rows: list[matrix.Row]) -> list[str]:
     return [row.posix for row in rows if row.prio == "P0"]
 
 
+def _unknown(known: dict[str, matrix.Row],
+             wanted: list[str]) -> list[str]:
+    return [name for name in wanted if name not in known]
+
+
 def _lookup(rows: list[matrix.Row],
             wanted: list[str]) -> list[matrix.Row]:
     known = {row.posix: row for row in rows}
-    unknown = [name for name in wanted if name not in known]
+    unknown = _unknown(known, wanted)
     if unknown:
         raise Fault(f"矩阵内没有: {' '.join(unknown)}", EXIT_POLICY)
     return [known[name] for name in wanted]

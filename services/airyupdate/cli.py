@@ -199,23 +199,34 @@ def _want(found: state.Finding, current: state.State, here: Identity) -> bool:
     return current.notified != _key(found)
 
 
-def _notify(args: argparse.Namespace) -> int:
-    """有新版本且未提醒过则提醒一次；任何异常都不改变退出码。"""
-    path = state.state_path(Path(args.state_dir))
+def _load_state(path: Path) -> state.State | None:
     try:
-        current = state.load(path)
+        return state.load(path)
     except state.Corrupt as exc:
         print(f"airy-update: state: {exc}", file=sys.stderr)
-        return EXIT_OK
-    found = current.last_ok
-    if found is None:
-        return EXIT_OK
+        return None
+
+
+def _wanted_for(args: argparse.Namespace, found: object,
+                current: state.State) -> bool:
     try:
         here = local.local_identity(Path(args.os_release))
     except local.Probe as exc:
         print(f"airy-update: {exc}", file=sys.stderr)
+        return False
+    return _want(found, current, here)
+
+
+def _notify(args: argparse.Namespace) -> int:
+    """有新版本且未提醒过则提醒一次；任何异常都不改变退出码。"""
+    path = state.state_path(Path(args.state_dir))
+    current = _load_state(path)
+    if current is None:
         return EXIT_OK
-    if not _want(found, current, here):
+    found = current.last_ok
+    if found is None:
+        return EXIT_OK
+    if not _wanted_for(args, found, current):
         return EXIT_OK
     if _send(found):
         _store(path, state.record_sent(current, _key(found)))
@@ -257,6 +268,13 @@ def _sp(text: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _span_cross(evr: str, here: int | None) -> bool:
+    span = _sp(evr)
+    if span is None or here is None:
+        return False
+    return span != here
+
+
 def _cross(rows: list[tuple[str, str]], here: int | None) -> bool:
     """事务是否跨服务包段迁移。
 
@@ -264,10 +282,7 @@ def _cross(rows: list[tuple[str, str]], here: int | None) -> bool:
     再以 EVR 里的 ``spN`` 段号兜底，本机段号不可得时不作此判定。
     """
     for name, evr in rows:
-        if name == local.BASE:
-            return True
-        span = _sp(evr)
-        if span is not None and here is not None and span != here:
+        if name == local.BASE or _span_cross(evr, here):
             return True
     return False
 

@@ -146,6 +146,17 @@ def _kernel(obj: dict[str, object]) -> Kernel:
     return Kernel(_text(obj, "kernel", "nevra"), _digest(obj, "kernel"))
 
 
+def _version_ok(top: dict[str, object]) -> str:
+    version = _text(top, "manifest", "version")
+    try:
+        parse_version(version)
+    except ValueError:
+        _bad("manifest.version", f"malformed {version!r}")
+    if _int(top, "manifest", "build") < 0:
+        _bad("manifest.build", "negative")
+    return version
+
+
 def load_manifest(
     raw: bytes | str,
     hosts: frozenset[str] = RELEASE_HOSTS,
@@ -173,13 +184,7 @@ def load_manifest(
     channel = _text(top, "manifest", "channel")
     if channel not in CHANNELS:
         _bad("manifest.channel", f"unknown channel {channel!r}")
-    version = _text(top, "manifest", "version")
-    try:
-        parse_version(version)
-    except ValueError:
-        _bad("manifest.version", f"malformed {version!r}")
-    if _int(top, "manifest", "build") < 0:
-        _bad("manifest.build", "negative")
+    version = _version_ok(top)
     return Manifest(
         channel=channel,
         version=version,

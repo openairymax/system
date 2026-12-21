@@ -92,6 +92,12 @@ def _read(resp, limit: int) -> bytes:
     return raw
 
 
+def _http_fault(exc: urllib.error.HTTPError, url: str) -> Exception:
+    if exc.code == 404:
+        return NoFeed(f"feed: not published yet (HTTP 404): {url}")
+    return Fetch(f"feed: {exc}")
+
+
 def _fetch(url: str, timeout: float, limit: int) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -100,9 +106,7 @@ def _fetch(url: str, timeout: float, limit: int) -> bytes:
     except Fetch:
         raise
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise NoFeed(f"feed: not published yet (HTTP 404): {url}") from exc
-        raise Fetch(f"feed: {exc}") from exc
+        raise _http_fault(exc, url) from exc
     except ValueError as exc:
         raise Fetch(f"feed: {exc}") from exc
     except OSError as exc:

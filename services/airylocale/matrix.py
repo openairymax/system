@@ -48,18 +48,32 @@ class Row:
         return f"{self.lang}_{self.terr}" if self.terr else self.lang
 
 
+def _row(num: int, line: str) -> Row | None:
+    fields = line.split()
+    if not fields or fields[0].startswith("#"):
+        return None
+    if len(fields) != 5:
+        raise ValueError(f"矩阵第 {num} 行应为 5 列: {line!r}")
+    return Row(*fields)
+
+
 def load(path: Path | str | None = None) -> list[Row]:
     """读取矩阵；列数不对直接抛 ValueError。"""
     src = Path(path) if path else DATA
     rows: list[Row] = []
     for num, line in enumerate(src.read_text(encoding="utf-8").splitlines(), 1):
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if len(fields) != 5:
-            raise ValueError(f"矩阵第 {num} 行应为 5 列: {line!r}")
-        rows.append(Row(*fields))
+        row = _row(num, line)
+        if row is not None:
+            rows.append(row)
     return rows
+
+
+def _conf_line(line: str) -> tuple[str, str] | None:
+    text = line.strip()
+    if not text or text.startswith("#") or "=" not in text:
+        return None
+    key, val = text.split("=", 1)
+    return key.strip(), val.strip().strip("\"'")
 
 
 def read_conf(path: Path | str | None = None) -> dict[str, str]:
@@ -67,11 +81,9 @@ def read_conf(path: Path | str | None = None) -> dict[str, str]:
     src = Path(path or "/etc/locale.conf")
     out: dict[str, str] = {}
     for line in src.read_text(encoding="utf-8").splitlines():
-        text = line.strip()
-        if not text or text.startswith("#") or "=" not in text:
-            continue
-        key, val = text.split("=", 1)
-        out[key.strip()] = val.strip().strip("\"'")
+        pair = _conf_line(line)
+        if pair is not None:
+            out[pair[0]] = pair[1]
     return out
 
 
@@ -112,6 +124,15 @@ def conf_problems(env: dict[str, str], rows: list[Row]) -> list[str]:
     return bad
 
 
+def _name_bad(row: Row) -> list[str]:
+    bad: list[str] = []
+    if not row.posix.endswith("." + row.codeset):
+        bad.append(f"{row.posix}: 名称与字符集不一致")
+    if len(row.posix.encode()) > MAX_NAME:
+        bad.append(f"{row.posix}: 名称超过 {MAX_NAME} 字节")
+    return bad
+
+
 def _row_bad(row: Row, seen: set[str]) -> list[str]:
     bad: list[str] = []
     if row.prio not in PRIORITIES:
@@ -120,8 +141,5 @@ def _row_bad(row: Row, seen: set[str]) -> list[str]:
         bad.append(f"{row.posix}: 字符集必须是 UTF-8")
     if row.posix in seen:
         bad.append(f"{row.posix}: 条目重复")
-    if not row.posix.endswith("." + row.codeset):
-        bad.append(f"{row.posix}: 名称与字符集不一致")
-    if len(row.posix.encode()) > MAX_NAME:
-        bad.append(f"{row.posix}: 名称超过 {MAX_NAME} 字节")
+    bad.extend(_name_bad(row))
     return bad
