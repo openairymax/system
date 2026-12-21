@@ -61,6 +61,10 @@ def _who(args: argparse.Namespace) -> str:
             or ACTOR)
 
 
+def _opt(value: Any, fallback: Any) -> Any:
+    return fallback if value is None else value
+
+
 def _emit(args: argparse.Namespace, inc: Any, text: str) -> int:
     if getattr(args, "json", False):
         print(_dump(inc.to_json()))
@@ -83,9 +87,9 @@ def _common(parser: argparse.ArgumentParser, at: bool = False,
 def cmd_create(args: argparse.Namespace, store: Store) -> int:
     inc = store.create(
         _at(args), args.severity, args.category, args.title, _who(args),
-        source=args.source or "", detail=args.detail or "",
-        alerts=args.alert or [], agents=args.agent or [],
-        daemons=args.daemon or [],
+        source=_opt(args.source, ""), detail=_opt(args.detail, ""),
+        alerts=_opt(args.alert, []), agents=_opt(args.agent, []),
+        daemons=_opt(args.daemon, []),
     )
     return _emit(args, inc, f"{inc.incident_id} {inc.severity.value}"
                           f" {inc.category.value} {inc.status.value}")
@@ -207,7 +211,7 @@ def cmd_memo(args: argparse.Namespace, store: Store) -> int:
 def cmd_stats(args: argparse.Namespace, store: Store) -> int:
     stamp = _at(args)
     text = iso(stamp)
-    month = args.month or text[0:4] + text[5:7]
+    month = next(filter(None, (args.month, text[0:4] + text[5:7])))
     doc = store.stats(month, stamp)
     if getattr(args, "json", False):
         print(_dump(doc))

@@ -34,7 +34,7 @@ def _select(store: Store, level: Any, ident: Any,
     chosen = parse_items(items) if items else sorted(live)
     missing = [key for key in chosen if key not in live]
     need(not missing, f"记忆项不存在: {','.join(missing)}", BadState)
-    return meta, {key: live[key] for key in chosen}
+    return meta, dict(zip(chosen, map(live.__getitem__, chosen)))
 
 
 def _guard(store: Store, level: Any, ident: Any,

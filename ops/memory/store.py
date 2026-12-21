@@ -316,7 +316,8 @@ class Store:
             "schema": SCHEMA,
             "agent": check_id(ident),
             "level": parse_level(level).value,
-            "owner": owner or os.environ.get("AIRY_MEMORY_OWNER") or "airy",
+            "owner": next(filter(
+                None, (owner, os.environ.get("AIRY_MEMORY_OWNER"), "airy"))),
             "block_kb": self.block_kb,
             "created_at": stamp,
             "updated_at": stamp,
@@ -375,7 +376,7 @@ class Store:
                     continue
                 digest = hashlib.sha256(self._read(path)).hexdigest()
                 rows.append(f"{digest}  {DATA}/{path.name}")
-        return "".join(f"{row}\n" for row in rows)
+        return "".join(map(lambda row: f"{row}\n", rows))
 
     def _write_sum(self, folder: Path) -> None:
         atomic_write(folder / CHECKSUM, self._sum_text(folder))

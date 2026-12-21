@@ -129,7 +129,8 @@ def _collect(sources: Iterable[tuple[str, Path]]
             "path": str(src),
             "files": files,
             "bytes": size,
-            "agent_count": children if arcname.rstrip("/").endswith("agents") else 0,
+            "agent_count": children * int(
+                arcname.rstrip("/").endswith("agents")),
         })
     return pairs, entries
 

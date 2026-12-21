@@ -62,11 +62,10 @@ class Severity(str, Enum):
         if isinstance(value, int):
             need(0 <= value < len(cls), f"severity 越界: {value}", BadInput)
             return list(cls)[value]
-        if isinstance(value, str):
-            text = value.strip().upper()
-            for item in cls:
-                if item.value == text:
-                    return item
+        text = value.strip().upper() if isinstance(value, str) else ""
+        found = next(filter(lambda item: item.value == text, cls), None)
+        if found is not None:
+            return found
         raise BadInput(f"未知 severity: {value!r}")
 
     @property
@@ -377,10 +376,8 @@ class Incident:
             value = getattr(self, slot)
             if value:
                 row[slot] = iso(value)
-        if self.root_cause:
-            row["root_cause"] = self.root_cause
-        if self.source:
-            row["source"] = self.source
+        row.update(filter(lambda kv: kv[1], (
+            ("root_cause", self.root_cause), ("source", self.source))))
         if self.postmortem is not None:
             row["postmortem"] = dict(self.postmortem)
         return row

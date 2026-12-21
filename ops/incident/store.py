@@ -169,7 +169,8 @@ class Store:
         """已收尾且越过各自保留期的记录；安全类按更长的界。"""
         return [inc for inc in self.rows()
                 if inc.status in TERMINAL
-                and (inc.resolved_at or inc.detected_at)
+                and next(filter(None, (inc.resolved_at, inc.detected_at)),
+                         inc.detected_at)
                 < (safe if inc.category is Category.SECURITY else plain)]
 
     def _retire(self, picked: list[Incident], stamp: int) -> list[str]:
