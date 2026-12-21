@@ -61,12 +61,13 @@ fn main() -> ExitCode {
     };
     let (choice, reason) = decide(&opts);
     announce(&pick::summary_line(choice, reason, &opts));
-    match pick::write_choice(&opts.dir, choice) {
-        Ok(()) => eprintln!("AIRYMAX-SESSION choice={} reason={reason}", choice.word()),
-        Err(err) => eprintln!(
+    if let Err(err) = pick::write_choice(&opts.dir, choice) {
+        eprintln!(
             "AIRYMAX-SESSION choice={} reason={reason} write={err}",
             choice.word()
-        ),
+        );
+    } else {
+        eprintln!("AIRYMAX-SESSION choice={} reason={reason}", choice.word());
     }
     remember(choice, reason);
     if choice == Choice::Tui {

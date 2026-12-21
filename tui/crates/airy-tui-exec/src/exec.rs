@@ -354,13 +354,13 @@ fn wait_child(child: &mut Child, budget: Duration) -> End {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return End::Code(status.code()),
-            Ok(None) => {
-                if let Some(end) = wait_step(child, deadline) {
-                    return end;
-                }
-            }
             Err(_) => return End::Lost,
+            Ok(None) => {}
         }
+        let Some(end) = wait_step(child, deadline) else {
+            continue;
+        };
+        return end;
     }
 }
 

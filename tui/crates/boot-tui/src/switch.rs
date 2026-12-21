@@ -82,10 +82,9 @@ pub fn begin(dir: &Path) -> io::Result<Option<Guard>> {
 /// 取锁：陈旧锁回收后重试一次，仍被占用或仍不可取则放弃。
 fn claim(dir: &Path, path: &Path, pid: u32) -> io::Result<bool> {
     for _ in 0..2 {
-        match acquire(dir, path, pid)? {
-            Attempt::Held => return Ok(true),
-            Attempt::Busy => return Ok(false),
-            Attempt::Stale => {}
+        let attempt = acquire(dir, path, pid)?;
+        if !matches!(attempt, Attempt::Stale) {
+            return Ok(matches!(attempt, Attempt::Held));
         }
     }
     Ok(false)
@@ -103,14 +102,17 @@ enum Attempt {
 
 /// 单次取锁：新建锁写入 PID，遇已有锁则判活或回收。
 fn acquire(dir: &Path, path: &Path, pid: u32) -> io::Result<Attempt> {
-    match create_lock(path) {
-        Ok(mut file) => {
-            write_pid(&mut file, pid)?;
-            Ok(Attempt::Held)
+    let mut file = match create_lock(path) {
+        Ok(file) => file,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                return reclaim(dir, path);
+            }
+            return Err(err);
         }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => reclaim(dir, path),
-        Err(err) => Err(err),
-    }
+    };
+    write_pid(&mut file, pid)?;
+    Ok(Attempt::Held)
 }
 
 /// 独占新建锁文件。

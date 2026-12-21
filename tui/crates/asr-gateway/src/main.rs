@@ -74,10 +74,10 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<bool, String> {
-        let text = match arg {
-            "--seconds" | "--pcm" => value(args, arg)?,
-            _ => return Ok(false),
-        };
+        if !matches!(arg, "--seconds" | "--pcm") {
+            return Ok(false);
+        }
+        let text = value(args, arg)?;
         if arg == "--seconds" {
             self.seconds = parse_seconds(&text)?;
         } else {
@@ -92,11 +92,15 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<bool, String> {
-        let slot = match arg {
-            "--socket" => &mut self.socket,
-            "--model-dir" => &mut self.model_dir,
-            "--device" => &mut self.device,
-            _ => return Ok(false),
+        let slot = [
+            ("--socket", &mut self.socket),
+            ("--model-dir", &mut self.model_dir),
+            ("--device", &mut self.device),
+        ]
+        .into_iter()
+        .find_map(|(flag, slot)| (flag == arg).then_some(slot));
+        let Some(slot) = slot else {
+            return Ok(false);
         };
         *slot = PathBuf::from(value(args, arg)?);
         Ok(true)

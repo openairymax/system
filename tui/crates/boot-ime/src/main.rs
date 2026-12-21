@@ -60,14 +60,15 @@ impl Options {
         arg: &str,
         args: &mut I,
     ) -> Result<(), String> {
-        let slot = match arg {
-            "--socket" => &mut self.socket,
-            "--dict" => &mut self.dict,
-            "-h" | "--help" => {
-                self.help = true;
-                return Ok(());
-            }
-            other => return Err(format!("未知参数: {other}")),
+        if matches!(arg, "-h" | "--help") {
+            self.help = true;
+            return Ok(());
+        }
+        let slot = [("--socket", &mut self.socket), ("--dict", &mut self.dict)]
+            .into_iter()
+            .find_map(|(flag, slot)| (flag == arg).then_some(slot));
+        let Some(slot) = slot else {
+            return Err(format!("未知参数: {arg}"));
         };
         *slot = path(args, arg)?;
         Ok(())
