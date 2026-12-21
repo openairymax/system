@@ -75,6 +75,17 @@ con_init() {
 # 判定用 /dev/stdout -ef，而不是读 /proc/self/fd/1：readlink 只能放在命令
 # 替换里取值，而命令替换的子 shell 自带一条捕获管道，它读到的永远是那条
 # 管道，不是本进程的 fd1。这正是旧实现里「去重写了却从未生效」的根因。
+con_write() {
+    printf '%s\n' "$2" |
+        timeout "${CON_WLIM}" tee -a "$1" >/dev/null 2>&1 || :
+}
+
+con_skip() {
+    [ -w "$1" ] || return 0
+    [ /dev/stdout -ef "$1" ] && return 0
+    return 1
+}
+
 con_sink() {
     local line="$*" dev
 
@@ -82,12 +93,10 @@ con_sink() {
         return 0
     fi
     for dev in "${CON_CH[@]}"; do
-        [ -w "${dev}" ] || continue
-        if [ /dev/stdout -ef "${dev}" ]; then
+        if con_skip "${dev}"; then
             continue
         fi
-        printf '%s\n' "${line}" |
-            timeout "${CON_WLIM}" tee -a "${dev}" >/dev/null 2>&1 || :
+        con_write "${dev}" "${line}"
     done
     return 0
 }

@@ -84,6 +84,9 @@ readonly REPEAT="${AIRY_STAGE_REPEAT:-1800}"
 # 要与正文分开走两个通道，两者都经不起命令替换。
 TICK=''
 LINE=''
+RUN_OUT=''
+RUN_RC=0
+RUN_SPENT=''
 
 # 首行是工具对外的结论行，键值以空格分隔。只认识参数里登记的键，其它
 # 字段一律丢弃：工具的调试字段变化不该改变阶段行的形状。
@@ -145,6 +148,13 @@ band() {
     fi
 }
 
+snap_age() {
+    local mt
+
+    mt="$(stat -c %Y "$1" 2>/dev/null)" || mt=0
+    printf '%s' $(( $(date +%s) - mt ))
+}
+
 # 0 转发本轮快照（首轮、结论变化、心跳到期）；1 重复且在 REPEAT 之内。
 # 读不到指纹或时间戳时一律转发：受限环境里宁可重复，不能吞掉证据。
 keep() {
@@ -153,7 +163,7 @@ keep() {
     [ -r "${f}" ] || return 0
     was="$(cat "${f}" 2>/dev/null)" || return 0
     [ "${was}" = "$2" ] || return 0
-    age=$(($(date +%s) - $(stat -c %Y "${f}" 2>/dev/null || printf 0)))
+    age="$(snap_age "${f}")"
     [ "${age}" -lt "${REPEAT}" ] || return 0
     return 1
 }
@@ -259,24 +269,31 @@ report()
     return "${rc}"
 }
 
+do_step()
+{
+    local began
+
+    began="$(stamp)"
+    RUN_OUT=$("$@") || RUN_RC=$?
+    RUN_SPENT="$(elapsed "${began}")"
+    beat_off
+}
+
 main()
 {
-    local out='' rc=0 id='' snap='' began='' spent='' cmd="${1##*/}"
+    local id='' snap='' cmd="${1##*/}"
 
     beat_on || return $?
     id="$(ui_id "${STAGE}")" || return $?
     snap="$(ui_state)/${id}.snap"
 
-    began="$(stamp)"
-    out=$("$@") || rc=$?
-    spent="$(elapsed "${began}")"
-    beat_off
+    do_step "$@"
 
-    brief "${rc}" "${out}" "${spent}" "${snap}"
-    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 3 ]; then
+    brief "${RUN_RC}" "${RUN_OUT}" "${RUN_SPENT}" "${snap}"
+    if [ "${RUN_RC}" -ne 0 ] && [ "${RUN_RC}" -ne 3 ]; then
         LINE="${LINE:+${LINE} }cmd=${cmd}"
     fi
-    report "${rc}" "${LINE}"
+    report "${RUN_RC}" "${LINE}"
 }
 
 if [ "$#" -lt 4 ]; then

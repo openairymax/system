@@ -130,11 +130,15 @@ daemon_binary() {
     sed -n 's/.*path=\([^ ;]*\).*/\1/p' <<<"$spec"
 }
 
+daemon_present() {
+    [[ -n $1 && $1 != '(null)' && -x $1 ]]
+}
+
 # 归类时先看载荷再看启用状态：本版不交付的单元没有可判的运行态。
 daemon_state() {
     local unit=$1 bin
     bin=$(daemon_binary "$unit")
-    if [[ -z $bin || $bin == '(null)' || ! -x $bin ]]; then
+    if ! daemon_present "$bin"; then
         printf 'absent\n'
     elif ! systemctl is-enabled --quiet "$unit" 2>/dev/null; then
         printf 'off\n'
@@ -186,6 +190,14 @@ check_pmem() {
     fi
 }
 
+mglru_parse() {
+    if [[ $1 =~ ^0x[0-9a-fA-F]+$ || $1 =~ ^[0-9]+$ ]]; then
+        printf '%s' "$(( $1 ))"
+        return 0
+    fi
+    return 1
+}
+
 check_mglru() {
     local raw val
     if [[ ! -r $LRU_FILE ]]; then
@@ -196,9 +208,7 @@ check_mglru() {
         mark_fail 5 MGLRU "unreadable"
         return
     fi
-    if [[ $raw =~ ^0x[0-9a-fA-F]+$ || $raw =~ ^[0-9]+$ ]]; then
-        val=$((raw))
-    else
+    if ! val=$(mglru_parse "$raw"); then
         mark_fail 5 MGLRU "unexpected value ${raw}"
         return
     fi
@@ -258,6 +268,17 @@ report() {
     fi
 }
 
+main_tail() {
+    if ((nfail > 0)); then
+        return 1
+    fi
+    if [[ -e $PENDING ]]; then
+        drop_pending || return 5
+        printf '[健康检查] 升级观察期通过，固化当前版本\n'
+    fi
+    return 0
+}
+
 main() {
     local rc=0
     ui_begin 自检与取证
@@ -272,14 +293,7 @@ main() {
         do_rollback || rc=$?
         return "$rc"
     fi
-    if ((nfail > 0)); then
-        return 1
-    fi
-    if [[ -e $PENDING ]]; then
-        drop_pending || return 5
-        printf '[健康检查] 升级观察期通过，固化当前版本\n'
-    fi
-    return 0
+    main_tail
 }
 
 main "$@"

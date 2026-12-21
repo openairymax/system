@@ -67,14 +67,18 @@ sysctl_cmd() {
     fi
 }
 
+boot_now() {
+    [ -z "${root}" ] && [ "${start}" -ne 0 ] && [ "$1" != enable ]
+}
+
 boot_arm() {
     local unit="$1" mode="$2"
 
-    if [ -n "${root}" ] || [ "${start}" -eq 0 ] || [ "${mode}" = enable ]; then
-        sysctl_cmd enable "${unit}" >/dev/null 2>&1 || :
-    else
+    if boot_now "${mode}"; then
         sysctl_cmd enable --now --no-block "${unit}" >/dev/null 2>&1 || :
+        return 0
     fi
+    sysctl_cmd enable "${unit}" >/dev/null 2>&1 || :
 }
 
 enable_one() {

@@ -109,6 +109,7 @@ readonly SELF=airy-boot-watch
 
 IDLE=0
 CHURN=0
+WATCH_RC=0
 HELD=''
 STEP=0
 PREV=''
@@ -271,16 +272,9 @@ verdict() {
 # 没变即卡死」会在合法等待进行中判负。每轮先问 bwait，有界启动挂着就只
 # 记一行 WAIT 并等下一轮；界到期后 systemd 收尾该单元，下一轮自然回到
 # 停滞判定。MAX 只封住观测者自身的时长，不改变 WIN 这个判定阈值。
-round() {
-    local tgt="$1" cur c
+advance() {
+    local cur="$1" c
 
-    is_done "${tgt}" && return 1
-    cur="$(pend)"
-    if bwait "${cur}"; then
-        wait_row
-        sleep "${POLL}"
-        return 0
-    fi
     c="$(jcur)"
     if [ "${STEP}" -gt 0 ] && [ "${cur}" != "${PREV}" ]; then
         CHURN=1
@@ -292,6 +286,19 @@ round() {
     PREVC="${c}"
     sleep "${POLL}"
     STEP=$((STEP + POLL))
+}
+
+round() {
+    local tgt="$1" cur
+
+    is_done "${tgt}" && return 1
+    cur="$(pend)"
+    if bwait "${cur}"; then
+        wait_row
+        sleep "${POLL}"
+        return 0
+    fi
+    advance "${cur}"
     return 0
 }
 
@@ -476,20 +483,35 @@ _stage_sum() {
 # 停滞时长：取全部阶段行里最后一个 up=<秒>，原样带出并按开机时钟算出停滞
 # 秒数；时钟读不到时只留 up=，早于起始时刻的差值按 0 处理，不拿负数或 0
 # 冒充「刚刚还在推进」。
-_stall() {
-    local hit='' now='' at='' gap=0
+stall_hit() {
+    printf '%s\n' "$1" | grep -o 'up=[0-9][0-9]*s' | tail -n 1
+}
 
-    hit="$(printf '%s\n' "$1" | grep -o 'up=[0-9][0-9]*s' | tail -n 1)" ||
-        return 0
+stall_now() {
+    local s=''
+
+    s="$(cut -d. -f1 /proc/uptime 2>/dev/null)" || s=''
+    printf '%s' "${s}"
+}
+
+stall_gap() {
+    local gap=$(($1 - $2))
+
+    [ "${gap}" -ge 0 ] || gap=0
+    printf '%s' "${gap}"
+}
+
+_stall() {
+    local hit='' now='' at=''
+
+    hit="$(stall_hit "$1")" || return 0
     [ -n "${hit}" ] || return 0
-    now="$(cut -d. -f1 /proc/uptime 2>/dev/null)" || now=''
+    now="$(stall_now)"
     printf ' %s' "${hit}"
     [ -n "${now}" ] || return 0
     at="${hit#up=}"
     at="${at%s}"
-    gap=$((now - at))
-    [ "${gap}" -ge 0 ] || gap=0
-    printf ' stall=%ds' "${gap}"
+    printf ' stall=%ds' "$(stall_gap "${now}" "${at}")"
 }
 
 rep_stage() {
@@ -557,15 +579,14 @@ reason_of() {
     fi
 }
 
-main() {
-    local tgt first reason rc=0
+run_watch() {
+    watch "$1" && WATCH_RC=0 || WATCH_RC=$?
+}
 
-    tgt="$(def_tgt)"
-    watch "${tgt}" && rc=0 || rc=$?
-    reason="$(reason_of "${tgt}" "${rc}")"
-    [ -n "${reason}" ] || return 0
+report_rc() {
+    local tgt="$1" rc="$2" reason="$3" first="$4"
+
     unveil
-    first="$(pend | awk 'NR == 1 { print $2 }')"
     if [ "${rc}" -eq 2 ]; then
         rep_slow "${tgt}"
     else
@@ -584,7 +605,17 @@ main() {
     rep_cmd
     put "AIRYMAX-BOOT-HINT cmd=\"systemctl list-jobs;" \
         "systemctl status ${first:-${tgt}}\""
-    return 0
+}
+
+main() {
+    local tgt reason first
+
+    tgt="$(def_tgt)"
+    run_watch "${tgt}"
+    reason="$(reason_of "${tgt}" "${WATCH_RC}")"
+    [ -n "${reason}" ] || return 0
+    first="$(pend | awk 'NR == 1 { print $2 }')"
+    report_rc "${tgt}" "${WATCH_RC}" "${reason}" "${first}"
 }
 
 main "$@"
