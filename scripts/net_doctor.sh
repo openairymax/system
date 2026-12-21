@@ -58,21 +58,30 @@ RF_SOFT=0
 RF_HARD=0
 HINT=-
 KLOG=
+FW_HIT=
 TMP=
 SCAN_CNT=0
 SCAN_ERR=none
+
+klog_dmesg() {
+    command -v dmesg >/dev/null 2>&1 || return 1
+    dmesg 2>/dev/null
+}
+
+klog_journal() {
+    command -v journalctl >/dev/null 2>&1 || return 0
+    journalctl -k -b -o cat 2>/dev/null || :
+}
 
 klog() {
     if [ -n "${DMESG}" ]; then
         cat "${DMESG}"
         return 0
     fi
-    if command -v dmesg >/dev/null 2>&1; then
-        dmesg 2>/dev/null && return 0
+    if klog_dmesg; then
+        return 0
     fi
-    if command -v journalctl >/dev/null 2>&1; then
-        journalctl -k -b -o cat 2>/dev/null || :
-    fi
+    klog_journal
 }
 
 san() {
@@ -132,16 +141,32 @@ nm_run() {
     [ "$(nmcli -t -f RUNNING general 2>/dev/null)" = running ]
 }
 
+ip4_nm() {
+    nmcli -t -f IP4.ADDRESS device show "${1}" 2>/dev/null |
+        sed -n 's/^IP4.ADDRESS\[[0-9]*\]:\([^/]*\).*/\1/p' |
+        head -1
+}
+
+ip4_ip() {
+    ip -4 -o addr show dev "${1}" 2>/dev/null |
+        awk '$3 == "inet" {split($4, p, "/"); print p[1]; exit}'
+}
+
+ip4_raw() {
+    if nm_run; then
+        ip4_nm "${1}"
+        return $?
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        ip4_ip "${1}"
+        return $?
+    fi
+    printf '%s' -
+}
+
 ip4() {
     local a=-
-    if nm_run; then
-        a=$(nmcli -t -f IP4.ADDRESS device show "${1}" 2>/dev/null |
-            sed -n 's/^IP4.ADDRESS\[[0-9]*\]:\([^/]*\).*/\1/p' |
-            head -1) || a=-
-    elif command -v ip >/dev/null 2>&1; then
-        a=$(ip -4 -o addr show dev "${1}" 2>/dev/null |
-            awk '$3 == "inet" {split($4, p, "/"); print p[1]; exit}') || a=-
-    fi
+    a=$(ip4_raw "${1}") || a=-
     case "${a}" in
         ''|169.254.*|127.*) printf '%s' - ;;
         *) printf '%s' "${a}" ;;
@@ -229,14 +254,16 @@ scan_one() {
     fi
 }
 
-ssid_rdy() {
-    is_wl "${1}" || return 1
-    [ "${RFKILL}" -eq 0 ] || return 1
-    supp_up || return 1
-    scan_one "${1}"
+ssid_scan_ok() {
     [ "${SCAN_CNT}" -eq 0 ] || return 1
     [ "${SCAN_ERR}" = none ] || return 1
-    return 0
+}
+
+ssid_rdy() {
+    is_wl "${1}" || return 1
+    [ "${RFKILL}" -eq 0 ] && supp_up || return 1
+    scan_one "${1}"
+    ssid_scan_ok
 }
 
 # fw_name <line> — 从「Direct firmware load for X failed」里取出固件名；
@@ -267,15 +294,21 @@ fw_tagged() {
     return 1
 }
 
+fw_hit_line() {
+    fw_tagged "${1}" "${2}" || return 1
+    FW_HIT=$(fw_name "${1}") || return 1
+    fw_flat_hit "${FW_HIT}" && return 1
+    return 0
+}
+
 fw_fail() {
-    local line file
+    local line
     [ -n "${KLOG}" ] || return 1
     while IFS= read -r line; do
-        fw_tagged "${line}" "${1}" || continue
-        file=$(fw_name "${line}") || continue
-        fw_flat_hit "${file}" && continue
-        printf '%s' "${file}"
-        return 0
+        if fw_hit_line "${line}" "${1}"; then
+            printf '%s' "${FW_HIT}"
+            return 0
+        fi
     done <<< "${KLOG}"
     return 1
 }
@@ -488,9 +521,26 @@ wireless_try() {
     CAR_DEV=${CAR_DEV:-${1}}
 }
 
+dev_pass() {
+    local d c
+    # 一台台归类，边归边认领候选。拿到地址即出结论，不再看后面的设备：
+    # 现场要的是「哪台能用」，不是全部设备的明细。
+    for d in "$@"; do
+        c=$(car "${d}")
+        if [ "${c}" != 1 ]; then
+            wireless_try "${d}"
+            continue
+        fi
+        if link_ok "${d}"; then
+            return 0
+        fi
+        DHCP_DEV=${DHCP_DEV:-${d}}
+    done
+    return 1
+}
+
 judge() {
     local -a devs=()
-    local d c
 
     rf_scan
     mapfile -t devs < <(list_devs)
@@ -504,20 +554,9 @@ judge() {
     SSID_ERR=none
     DHCP_DEV=''
 
-    # 一台台归类，边归边认领候选。拿到地址即出结论，不再看后面的设备：
-    # 现场要的是「哪台能用」，不是全部设备的明细。
-    for d in "${devs[@]}"; do
-        c=$(car "${d}")
-        if [ "${c}" != 1 ]; then
-            wireless_try "${d}"
-            continue
-        fi
-        if link_ok "${d}"; then
-            return 0
-        fi
-        DHCP_DEV=${DHCP_DEV:-${d}}
-    done
-
+    if dev_pass "${devs[@]}"; then
+        return 0
+    fi
     if fw_pass "${devs[@]}"; then
         return 0
     fi

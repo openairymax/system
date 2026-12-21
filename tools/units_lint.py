@@ -1604,21 +1604,31 @@ def _seq_bad(
     return [f"{path.name}: 阶段序号必须从 1 连续编号"]
 
 
-def _name_bad(
+def _name_ws_bad(
     path: Path, rows: dict[str, tuple[int, int, str]]
 ) -> list[str]:
-    """阶段名不含空白，宽度与字符数一致。"""
-    errs = [
+    return [
         f"{path.name}: 阶段名含空白，ExecStart 会把它拆成多个参数: {name!r}"
         for name in rows
         if any(char.isspace() for char in name)
     ]
-    errs.extend(
+
+
+def _name_len_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    return [
         f"{path.name}: 阶段 {name} 宽度 {width} != 实际 {_columns(name)}"
         for name, (_, width, _) in rows.items()
         if width != _columns(name)
-    )
-    return errs
+    ]
+
+
+def _name_bad(
+    path: Path, rows: dict[str, tuple[int, int, str]]
+) -> list[str]:
+    """阶段名不含空白，宽度与字符数一致。"""
+    return _name_ws_bad(path, rows) + _name_len_bad(path, rows)
 
 
 def _code_ascii_bad(
@@ -1711,24 +1721,13 @@ def _stage_sec_errs(
     ]
 
 
-def _stage_bad(name: str, cfg: ConfigParser) -> list[str]:
-    """阶段单元的心跳周期与预期上限必须与 TimeoutStartSec 同源。
-
-    stage_run.sh 在工具迟迟不返回时按 AIRY_STAGE_BEAT 补 wait 行，并把
-    AIRY_STAGE_LIMIT 打给现场当预期上限；真正的截断仍由单元的
-    TimeoutStartSec 执行。两者不同源时，现场先被误导再被静默杀掉：上限
-    写着 60 秒，30 秒就没了下文；或者周期恰好等于超时，一行心跳都来不及
-    落，屏幕上只剩一条没有下文的「...」，卡在哪一步依然无从判断。
-
-    因此这里要求 limit 与 TimeoutStartSec 相等，且 beat 至少能落两行心跳。
-    周期与上限的缺省值同时写在本文件与 stage_run.sh，两处都由测试比对。
-    """
-    if STAGE_RUN not in (_get(cfg, "Service", "ExecStart") or ""):
-        return []
-    env = _env(_get(cfg, "Service", "Environment"))
-    timeout = _seconds(_get(cfg, "Service", "TimeoutStartSec"), 90)
-    beat = _seconds(env.get("AIRY_STAGE_BEAT"), STAGE_BEAT)
-    limit = _seconds(env.get("AIRY_STAGE_LIMIT"), STAGE_LIMIT)
+def _stage_errs(
+    name: str,
+    cfg: ConfigParser,
+    timeout: int | None,
+    beat: int | None,
+    limit: int | None,
+) -> list[str]:
     errs = _stage_sec_errs(
         name,
         (
@@ -1750,6 +1749,27 @@ def _stage_bad(name: str, cfg: ConfigParser) -> list[str]:
         )
     errs.extend(_ui_dir_bad(name, cfg))
     return errs
+
+
+def _stage_bad(name: str, cfg: ConfigParser) -> list[str]:
+    """阶段单元的心跳周期与预期上限必须与 TimeoutStartSec 同源。
+
+    stage_run.sh 在工具迟迟不返回时按 AIRY_STAGE_BEAT 补 wait 行，并把
+    AIRY_STAGE_LIMIT 打给现场当预期上限；真正的截断仍由单元的
+    TimeoutStartSec 执行。两者不同源时，现场先被误导再被静默杀掉：上限
+    写着 60 秒，30 秒就没了下文；或者周期恰好等于超时，一行心跳都来不及
+    落，屏幕上只剩一条没有下文的「...」，卡在哪一步依然无从判断。
+
+    因此这里要求 limit 与 TimeoutStartSec 相等，且 beat 至少能落两行心跳。
+    周期与上限的缺省值同时写在本文件与 stage_run.sh，两处都由测试比对。
+    """
+    if STAGE_RUN not in (_get(cfg, "Service", "ExecStart") or ""):
+        return []
+    env = _env(_get(cfg, "Service", "Environment"))
+    timeout = _seconds(_get(cfg, "Service", "TimeoutStartSec"), 90)
+    beat = _seconds(env.get("AIRY_STAGE_BEAT"), STAGE_BEAT)
+    limit = _seconds(env.get("AIRY_STAGE_LIMIT"), STAGE_LIMIT)
+    return _stage_errs(name, cfg, timeout, beat, limit)
 
 
 def _ui_dir_bad(name: str, cfg: ConfigParser) -> list[str]:
@@ -1829,7 +1849,7 @@ def _doc_bad(name: str, cfg: ConfigParser) -> list[str]:
     )
 
 
-def _text_bad(name: str, raw: bytes) -> list[str]:
+def _raw_bad(name: str, raw: bytes) -> list[str]:
     errs: list[str] = []
     if b"\r" in raw:
         errs.append(f"{name}: CRLF line endings")
@@ -1837,6 +1857,11 @@ def _text_bad(name: str, raw: bytes) -> list[str]:
         errs.append(f"{name}: tab characters")
     if not raw.endswith(b"\n"):
         errs.append(f"{name}: missing final newline")
+    return errs
+
+
+def _text_bad(name: str, raw: bytes) -> list[str]:
+    errs = _raw_bad(name, raw)
     text = raw.decode("utf-8")
     errs.extend(
         f"{name}:{line_no}: trailing whitespace"
@@ -1919,6 +1944,21 @@ def check_file(path: Path) -> list[str]:
     )
 
 
+def _script_tag_bad(name: str, path: Path) -> list[str]:
+    mode = path.stat().st_mode & 0o777
+    if mode == 0o755:
+        return []
+    return [f"{name}: mode must be 0755, got {mode:04o}"]
+
+
+def _head_bad(name: str, lines: list[str]) -> list[str]:
+    if not lines or lines[0] != SHEBANG:
+        return [f"{name}: shebang must be {SHEBANG!r}"]
+    if "set -euo pipefail" not in lines:
+        return [f"{name}: missing 'set -euo pipefail'"]
+    return []
+
+
 def check_script(path: Path = SCRIPT) -> list[str]:
     """校验随单元交付的运行时脚本。
 
@@ -1931,14 +1971,9 @@ def check_script(path: Path = SCRIPT) -> list[str]:
     if not path.is_file():
         return [f"{path.name}: missing script"]
     errs = _text_bad(path.name, path.read_bytes())
-    mode = path.stat().st_mode & 0o777
-    if mode != 0o755:
-        errs.append(f"{path.name}: mode must be 0755, got {mode:04o}")
+    errs.extend(_script_tag_bad(path.name, path))
     lines = path.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != SHEBANG:
-        errs.append(f"{path.name}: shebang must be {SHEBANG!r}")
-    if "set -euo pipefail" not in lines:
-        errs.append(f"{path.name}: missing 'set -euo pipefail'")
+    errs.extend(_head_bad(path.name, lines))
     return errs
 
 
@@ -2252,6 +2287,12 @@ def _unit_bad(
     return errs
 
 
+def _dir_units(path: Path) -> tuple[list[Path], list[Path]]:
+    files = sorted(item for item in path.iterdir() if item.is_file())
+    units = [item for item in files if item.name in UNITS]
+    return files, units
+
+
 def check_dir(path: Path) -> list[str]:
     """校验单元目录的全部静态契约。
 
@@ -2261,9 +2302,8 @@ def check_dir(path: Path) -> list[str]:
     Returns:
         违约描述列表，空列表表示全部通过。
     """
-    files = sorted(item for item in path.iterdir() if item.is_file())
+    files, units = _dir_units(path)
     errs = _tree_bad(path, {item.name for item in files})
-    units = [item for item in files if item.name in UNITS]
     errs.extend(_unit_checks(path, files, units))
     return errs
 
