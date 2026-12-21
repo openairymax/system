@@ -103,9 +103,8 @@ def daemon_rows(base: Path) -> Section:
     if not folder.is_dir():
         return _down("monitor", "缺少 " + SYS_DIR)
     rows = []
-    for item in sorted(folder.iterdir(), key=lambda path: path.name):
-        if not item.is_dir():
-            continue
+    for item in sorted(filter(Path.is_dir, folder.iterdir()),
+                       key=lambda path: path.name):
         rows.append({
             "daemon": item.name,
             "state": (_read(item / "state") or "-").strip() or "-",
@@ -128,7 +127,7 @@ def _tail(path: Path) -> list:
     lines = data.splitlines()
     if size > TAIL_CAP and lines:
         lines = lines[1:]
-    return [line.decode("utf-8", "replace") for line in lines]
+    return list(map(lambda row: row.decode("utf-8", "replace"), lines))
 
 
 def _level(value) -> str:
@@ -198,7 +197,7 @@ def _collect(paths, rows: list) -> int:
     for path in paths:
         text = _tail(path)
         if not text:
-            failed += 1 if path.is_file() else 0
+            failed += int(path.is_file())
             continue
         for offset, raw in enumerate(text):
             got = _parse(raw)
@@ -357,8 +356,7 @@ def config_rows(base: Path) -> Section:
             rows.append({"file": path.name, "key": "<unreadable>",
                          "value": "权限不足或文件损坏"})
             continue
-        for offset, raw in enumerate(text.splitlines(), 1):
-            row = _conf_row(path.name, offset, raw)
-            if row is not None:
-                rows.append(row)
+        rows.extend(filter(None, (
+            _conf_row(path.name, offset, raw)
+            for offset, raw in enumerate(text.splitlines(), 1))))
     return _ok("config", rows)

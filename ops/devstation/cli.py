@@ -77,16 +77,12 @@ def _reject(args: argparse.Namespace) -> None:
     seen = []
     if getattr(args, "web", False):
         seen.append("--web")
-    if getattr(args, "node", None) is not None:
-        seen.append("--node")
-    if getattr(args, "rpc_port", None) is not None:
-        seen.append("--rpc-port")
-    if getattr(args, "port", None) is not None:
-        seen.append("--port")
-    if seen:
-        raise BadUnsupported(
-            "远程节点与 Web UI 属 v1.1.0，本版不提供: " + ", ".join(seen)
-        )
+    for attr, flag in (("node", "--node"), ("rpc_port", "--rpc-port"),
+                       ("port", "--port")):
+        if getattr(args, attr, None) is not None:
+            seen.append(flag)
+    need(not seen, "远程节点与 Web UI 属 v1.1.0，本版不提供: "
+         + ", ".join(seen), BadUnsupported)
 
 
 def _logdir(args: argparse.Namespace) -> None:
@@ -100,11 +96,11 @@ def _logdir(args: argparse.Namespace) -> None:
 def _limits(args: argparse.Namespace, cfg: Dict[str, Any]) -> Dict[str, Any]:
     """按子命令的行数覆盖采集上限。"""
     out = dict(cfg)
+    keys = {"logs": "devstation.log_buffer_lines",
+            "alerts": "devstation.alert_buffer_size"}
     lines = int(getattr(args, "lines", 0) or 0)
-    if lines > 0 and args.command == "logs":
-        out["devstation.log_buffer_lines"] = lines
-    if lines > 0 and args.command == "alerts":
-        out["devstation.alert_buffer_size"] = lines
+    if lines > 0 and args.command in keys:
+        out[keys[args.command]] = lines
     return out
 
 
@@ -166,7 +162,7 @@ def _agent_op(ctx: Ctx) -> int:
     opts = argparse.Namespace(id=str(args.id), json=False)
     try:
         with redirect_stdout(io.StringIO()) as buffered:
-            code = int(AGENT_CMD[args.action](opts, store) or 0)
+            code = int(AGENT_CMD[args.action](opts, store))
     except BadStation:
         raise
     except Exception as exc:  # 既有包的异常码在这里统一翻译

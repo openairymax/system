@@ -48,6 +48,9 @@ def _prompt(stdscr, label: str) -> str:
 _QUIT = (ord("q"), ord("Q"), 27)
 _RELOAD = (ord("r"), ord("R"), ord(" "))
 _FILTER = ord("/")
+_ACTIONS = {**dict.fromkeys(_QUIT, "quit"),
+            **dict.fromkeys(_RELOAD, "reload"),
+            _FILTER: "filter"}
 
 
 def _hotkey(key: int) -> str:
@@ -60,12 +63,9 @@ def _hotkey(key: int) -> str:
 def _kind(key: int, curses) -> str:
     if key in (-1, curses.KEY_RESIZE):
         return "reload"
-    if key in _QUIT:
-        return "quit"
-    if key in _RELOAD:
-        return "reload"
-    if key == _FILTER:
-        return "filter"
+    role = _ACTIONS.get(key, "")
+    if role:
+        return role
     return "panel" if _hotkey(key) else "none"
 
 
@@ -78,21 +78,16 @@ def _loop(stdscr, root, level, cfg, name: str, needle: str,
     stdscr.timeout(max(int(interval), 1) * 1000)
     snap = panel.build_snap(root, level, cfg)
     current = name
-    while True:
+    act = ""
+    while act != "quit":
         _draw(stdscr, snap, current, needle)
         key = stdscr.getch()
         act = _kind(key, curses)
-        if act == "quit":
-            return
-        if act == "reload":
-            snap = panel.build_snap(root, level, cfg)
-            continue
-        if act == "filter":
-            needle = _prompt(stdscr, "过滤")
-            snap = panel.build_snap(root, level, cfg)
-            continue
         if act == "panel":
             current = _hotkey(key)
+        if act in ("reload", "filter"):
+            needle = _prompt(stdscr, "过滤") if act == "filter" else needle
+            snap = panel.build_snap(root, level, cfg)
 
 
 def run(root, level, cfg, once: bool = False, needle: str = "",

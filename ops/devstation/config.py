@@ -102,10 +102,9 @@ def _rows(lines) -> dict:
     values = {}
     for raw in lines:
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if line[:1] in ("", "#"):
             continue
-        if "=" not in line:
-            raise BadConfig(f"配置行缺少等号: {line}")
+        need("=" in line, f"配置行缺少等号: {line}", BadConfig)
         key, value = line.split("=", 1)
         key = key.strip()
         if key.startswith(PREFIX):
@@ -115,8 +114,8 @@ def _rows(lines) -> dict:
 
 def load(path=None) -> dict:
     """读取并校验配置；文件不存在时返回全默认值。"""
-    target = path or os.environ.get(ENV) or CONF
-    if not target or not os.path.exists(target):
+    target = next(filter(None, (path, os.environ.get(ENV), CONF)), "")
+    if not os.path.exists(target):
         return validate({})
     try:
         with open(target, encoding="utf-8") as handle:
