@@ -3,8 +3,9 @@
 #
 # 实时带宽的参考配置与判定建议
 #
-# 内核总预算的落盘归 airymaxos-kernel 的 sysctl 文件所有：同一条路径只能
-# 有一个包声明，否则两个包互相覆盖，rpm 校验还会报同一路径被两包持有。
+# 内核总预算的落盘归 airymaxos-system 的 sysctl 文件所有：同一条路径只能
+# 有一个包声明，否则两个包互相覆盖，rpm 校验还会报同一路径被两包持有；
+# airymaxos-kernel 是 install-only 包，不能持有跨版本共享的 /etc 文件。
 # 因此本包只生成参考文本供人工核对，绝不写盘。
 #
 # 判定 token 与中文建议分开：token 给脚本比对，建议给人看，二者不混进
@@ -43,9 +44,9 @@ def advice(state: State) -> str:
 
 
 def reference() -> str:
-    """参考 sysctl 文本；落盘归 airymaxos-kernel，本包只打印。"""
+    """参考 sysctl 文本；落盘归 airymaxos-system，本包只打印。"""
     return (
-        "# AirymaxOS 实时带宽参考（落盘归 airymaxos-kernel）\n"
+        "# AirymaxOS 实时带宽参考（落盘归 airymaxos-system）\n"
         f"kernel.sched_rt_runtime_us = {REF_TOTAL}\n"
         f"kernel.sched_rt_period_us = {REF_PERIOD}\n"
     )
