@@ -4,9 +4,10 @@
 # AirymaxOS 首启初始化脚本行为回归测试
 #
 # 在临时根目录中构造 machine-id、sysctl 配置、LSM 探针与完成标记，
-# 并以 PATH 注入的假 sysctl、modprobe、systemctl 与
-# systemd-machine-id-setup 驱动脚本分支，验证五步初始化、幂等语义、
-# 六种退出码契约，以及「载荷不在位时不起整栈」的门控语义。
+# 并以 PATH 注入的假 sysctl、modprobe、systemctl、
+# systemd-machine-id-setup 与 airymaxos-config-check 驱动脚本分支，验证
+# 六步初始化、幂等语义、八种退出码契约，以及「载荷不在位时不起整栈」
+# 与「配置校验失败阻断启动」的门控语义。
 
 from __future__ import annotations
 
@@ -51,6 +52,15 @@ printf 'systemctl %s\\n' "$*" >>"${FAKE_LOG:?}"
 exit "${FAKE_SYSTEMCTL_RC:-0}"
 """
 
+CONFIGCHECK = """#!/usr/bin/env bash
+set -euo pipefail
+printf 'configcheck %s\\n' "$*" >>"${FAKE_LOG:?}"
+if [ -n "${FAKE_CONFIG_ERR:-}" ]; then
+    printf '%s\\n' "${FAKE_CONFIG_ERR}" >&2
+fi
+exit "${FAKE_CONFIG_RC:-0}"
+"""
+
 MIDSETUP = """#!/usr/bin/env bash
 set -euo pipefail
 printf 'machine-id-setup %s\\n' "$*" >>"${FAKE_LOG:?}"
@@ -81,6 +91,7 @@ class FirstbootCase(unittest.TestCase):
         self.fake("modprobe", MODPROBE)
         self.fake("systemctl", SYSTEMCTL)
         self.fake("systemd-machine-id-setup", MIDSETUP)
+        self.fake("airymaxos-config-check", CONFIGCHECK)
         self.mid(MID)
         self.ready()
 
@@ -119,6 +130,7 @@ class FirstbootCase(unittest.TestCase):
             "AIRY_FIRSTBOOT_MODPROBE": "modprobe",
             "AIRY_FIRSTBOOT_SYSTEMCTL": "systemctl",
             "AIRY_FIRSTBOOT_MIDSETUP": "systemd-machine-id-setup",
+            "AIRY_FIRSTBOOT_CONFIGCHECK": "airymaxos-config-check",
             "AIRY_FIRSTBOOT_UUID": str(self.uuid),
             "FAKE_LOG": str(self.log),
             "FAKE_MID": MID,
@@ -148,12 +160,14 @@ class ExitCase(FirstbootCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(self.marker().exists())
         self.assertIn("sysctl --system --quiet", self.calls())
+        self.assertIn(
+            f"configcheck --all --root {self.root}", self.calls())
         self.assertIn("start --no-block agentrt.target", self.calls())
         self.assertRegex(
             res.stdout,
             r"^\[ 2/9 \] firstboot       \.\.\. +up=\d+s\n"
             r"\[ 2/9 \] firstboot       ok   "
-            r"mid=present sysctl=ok lsm=present target=queued\n$",
+            r"mid=present sysctl=ok cfg=ok lsm=present target=queued\n$",
         )
 
     def test_payload_absent(self) -> None:
@@ -218,6 +232,25 @@ class ExitCase(FirstbootCase):
         self.assertFalse(self.marker().exists())
         self.assertIn("FAIL step=sysctl rc=2", res.stdout)
         self.assertIn("err=sysctl:_cannot_stat_/proc/sys/vm/airymax:_No_such_file", res.stdout)
+
+    def test_config_warn(self) -> None:
+        """配置校验告警（rc=1，本地漂移）不阻断启动。"""
+        res = self.run_fb(FAKE_CONFIG_RC="1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(self.marker().exists())
+        self.assertIn("cfg=warn", res.stdout)
+
+    def test_config_fail(self) -> None:
+        """配置校验失败（rc=5）阻断启动并保留归因行。"""
+        res = self.run_fb(
+            FAKE_CONFIG_RC="5",
+            FAKE_CONFIG_ERR="OS-OPS-131 violated: header_size=256",
+        )
+        self.assertEqual(res.returncode, 7, res.stderr)
+        self.assertFalse(self.marker().exists())
+        self.assertIn("FAIL step=config rc=7", res.stdout)
+        self.assertIn("OS-OPS-131_violated:_header_size=256", res.stdout)
+        self.assertNotIn("agentrt.target", self.calls())
 
     def test_lsm_absent(self) -> None:
         self.probe.unlink()

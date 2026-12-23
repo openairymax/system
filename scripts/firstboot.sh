@@ -8,9 +8,10 @@
 # 就绪前完成不可绕过的初始化关卡：
 #   1. 生成并校验 /etc/machine-id；
 #   2. 应用 /etc/sysctl.d 中的内核参数；
-#   3. 确认 Airy LSM 与 capability 子系统就绪；
-#   4. 载荷在位时触发 agentrt.target 拉起 12 个 daemon；
-#   5. 写入完成标记，后续启动立即返回。
+#   3. 运行 airymaxos-config-check 校验系统配置（OS-OPS-114）；
+#   4. 确认 Airy LSM 与 capability 子系统就绪；
+#   5. 载荷在位时触发 agentrt.target 拉起 12 个 daemon；
+#   6. 写入完成标记，后续启动立即返回。
 #
 # 第 4 步以 airyctl 为载荷判据（与 airy-incident@.service 的
 # ConditionPathExists 同一个路径）：0.0.4 只交付单元与运行时脚本，12 个
@@ -27,9 +28,9 @@
 #
 # 幂等语义：完成标记存在即视为已完成，重复执行不产生副作用。
 # capability 令牌由内核 airy_cap_derive.c 在 LSM 内部派生，无用户态
-# 加载文件，因此第 3 步以 /proc/sys/agentrt/present 作为就绪判据
-# （OS-IFACE-007）。DevStation 注册与 airymaxos-config-check 在 0.0.3
-# 尚无协议与二进制交付，按契约边界显式推迟，不以桩实现冒充完成。
+# 加载文件，因此 LSM 步骤以 /proc/sys/agentrt/present 作为就绪判据
+# （OS-IFACE-007）。配置校验失败（退出码非 0/1）阻断启动并已由
+# airymaxos-config-check 发告警；退出码 1 仅告警（本地漂移）不阻断。
 #
 # 退出码：
 #   0 初始化完成或此前已完成
@@ -39,6 +40,7 @@
 #   4 agentrt.target 无法拉起（载荷在位但启动事务失败）
 #   5 完成标记写入失败
 #   6 打印契约库 ui.sh 缺失
+#   7 配置校验失败（airymaxos-config-check 返回 0/1 之外）
 #
 # 载荷不在位不是失败：第 4 步以 target=absent 上报后继续落标记并退 0。
 #
@@ -48,6 +50,7 @@
 #   AIRY_FIRSTBOOT_MODPROBE   modprobe 命令，默认 modprobe
 #   AIRY_FIRSTBOOT_SYSTEMCTL  systemctl 命令，默认 systemctl
 #   AIRY_FIRSTBOOT_MIDSETUP   systemd-machine-id-setup 命令
+#   AIRY_FIRSTBOOT_CONFIGCHECK airymaxos-config-check 命令
 #   AIRY_FIRSTBOOT_UUID       UUID 源文件，默认 /proc/sys/kernel/random/uuid
 # ===========================================================================
 
@@ -67,6 +70,7 @@ readonly SYSCTL="${AIRY_FIRSTBOOT_SYSCTL:-sysctl}"
 readonly MODPROBE="${AIRY_FIRSTBOOT_MODPROBE:-modprobe}"
 readonly SYSTEMCTL="${AIRY_FIRSTBOOT_SYSTEMCTL:-systemctl}"
 readonly MIDSETUP="${AIRY_FIRSTBOOT_MIDSETUP:-systemd-machine-id-setup}"
+readonly CONFIGCHECK="${AIRY_FIRSTBOOT_CONFIGCHECK:-airymaxos-config-check}"
 readonly UUID="${AIRY_FIRSTBOOT_UUID:-${ROOT}/proc/sys/kernel/random/uuid}"
 readonly STATE="${ROOT}/var/lib/airymaxos"
 readonly MARKER="${STATE}/.firstboot-done"
@@ -75,8 +79,10 @@ readonly PROBE="${ROOT}/proc/sys/agentrt/present"
 readonly PAYLOAD="${ROOT}/usr/sbin/airyctl"
 readonly MID_RE='^[0-9a-f]{32}$'
 SYSCTL_ERR=''
+CONFIG_ERR=''
 
 MID_SRC=""
+CFG_SRC=""
 LSM_SRC=""
 STACK_SRC=""
 
@@ -140,6 +146,24 @@ apply_sysctl()
         printf '[首启] sysctl 参数应用失败: %s\n' "${SYSCTL_ERR:-no output}" >&2
         return 2
     fi
+}
+
+check_config()
+{
+    local rc=0 out=''
+
+    out=$("$CONFIGCHECK" --all --root "$ROOT" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        CFG_SRC="ok"
+        return 0
+    fi
+    if [ "$rc" -eq 1 ]; then
+        CFG_SRC="warn"
+        return 0
+    fi
+    CONFIG_ERR="${out##*$'\n'}"
+    printf '[首启] 配置校验失败(rc=%s): %s\n' "$rc" "${CONFIG_ERR:-no output}" >&2
+    return 7
 }
 
 read_probe()
@@ -211,6 +235,11 @@ step_setup()
 
     ensure_mid || { rc=$?; fail_step machine-id "${rc}"; return "${rc}"; }
     apply_sysctl || { rc=$?; fail_step sysctl "${rc}" "${SYSCTL_ERR// /_}"; return "${rc}"; }
+    check_config || {
+        rc=$?
+        fail_step config "${rc}" "${CONFIG_ERR// /_}"
+        return "${rc}"
+    }
 }
 
 step_stack()
@@ -231,7 +260,7 @@ main()
     fi
     step_setup || return $?
     step_stack || return $?
-    ui_ok 首启判定 "mid=${MID_SRC} sysctl=ok lsm=${LSM_SRC} target=${STACK_SRC}"
+    ui_ok 首启判定 "mid=${MID_SRC} sysctl=ok cfg=${CFG_SRC} lsm=${LSM_SRC} target=${STACK_SRC}"
     return 0
 }
 
