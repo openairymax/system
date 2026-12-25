@@ -2,7 +2,7 @@
 Description=Check AirymaxOS Base Mounts
 Documentation=https://docs.agentrt.local/190-distribution/03-installer-design
 After=local-fs.target
-Before=airy-disk-mount.service agentrt.target multi-user.target
+Before=agentrt-firstboot.service airy-disk-mount.service agentrt.target multi-user.target
 OnFailure=airy-incident@%n.service
 
 [Service]

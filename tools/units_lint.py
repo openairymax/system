@@ -63,6 +63,9 @@ PAYLOAD = "/usr/sbin/airyctl"
 INCIDENT_BIN = "/usr/bin/airy-incident"
 
 SYSTEM_UNITS = frozenset({
+    # 桌面就绪探针由 airymaxos-release 的 desktop/ 交付，不在本目录；健康
+    # 阶段排在其后，保证图形启动里 [8/9] 先于 [9/9] 出现。
+    "airymax-desktop-ready.service",
     "dbus.service",
     "display-manager.service",
     "getty@tty1.service",
@@ -441,7 +444,10 @@ TEMPLATES: dict[str, tuple[tuple[str, str, str], ...]] = {
 HEALTH = "agentrt-health-check.service"
 
 HEALTH_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "agentrt.target",
+    ("Unit", "After"): (
+        "agentrt.target airy-rt-coexist.service"
+        " airymax-desktop-ready.service"
+    ),
     ("Service", "Type"): "oneshot",
     (
         "Service",
@@ -455,8 +461,10 @@ HEALTH_PAIRS: dict[tuple[str, str], str] = {
 SCRIPT = ROOT / "scripts" / "health_check.sh"
 
 FIRSTBOOT_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "sysinit.target",
-    ("Unit", "Before"): "agentrt.target multi-user.target",
+    ("Unit", "After"): "sysinit.target airy-boot-mount.service",
+    ("Unit", "Before"): (
+        "airy-disk-mount.service agentrt.target multi-user.target"
+    ),
     ("Service", "Type"): "oneshot",
     ("Service", "ExecStart"): (
         "/usr/lib/airymaxos/scripts/firstboot.sh"
@@ -478,7 +486,8 @@ BOOT_MOUNT = "airy-boot-mount.service"
 BOOT_MOUNT_PAIRS: dict[tuple[str, str], str] = {
     ("Unit", "After"): "local-fs.target",
     ("Unit", "Before"): (
-        "airy-disk-mount.service agentrt.target multi-user.target"
+        "agentrt-firstboot.service airy-disk-mount.service agentrt.target"
+        " multi-user.target"
     ),
     ("Unit", "OnFailure"): "airy-incident@%n.service",
     ("Service", "Type"): "oneshot",
@@ -567,8 +576,13 @@ DISK_MOUNT = "airy-disk-mount.service"
 # 记忆与虚拟文件系统状态，所以它排在 agentrt.target 之前；OnFailure 把
 # 挂载失败交给 incident 通道，而不是让服务在缺数据盘的情况下静默起跑。
 DISK_MOUNT_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "local-fs.target",
-    ("Unit", "Before"): "agentrt.target multi-user.target",
+    ("Unit", "After"): (
+        "local-fs.target airy-boot-mount.service"
+        " agentrt-firstboot.service"
+    ),
+    ("Unit", "Before"): (
+        "agentrt.target multi-user.target airy-rt-bandwidth.service"
+    ),
     ("Unit", "OnFailure"): "airy-incident@%n.service",
     ("Service", "Type"): "oneshot",
     ("Service", "ExecStart"): (
@@ -616,10 +630,10 @@ RT_BANDWIDTH = "airy-rt-bandwidth.service"
 # Before=user@.service：登录会话的 slice 由 user@ 启动时才创建，晚于本单元
 # 就只能等 seed 补写。排在它之前，新建组至少在本次开机内还来得及被补上。
 RT_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "slices.target",
+    ("Unit", "After"): "slices.target airy-disk-mount.service",
     ("Unit", "Before"): (
         "agentrt.target rtkit-daemon.service user@.service"
-        " display-manager.service"
+        " display-manager.service airy-rt-memcap.service"
     ),
     ("Unit", "OnFailure"): "airy-incident@%n.service",
     ("Service", "Type"): "oneshot",
@@ -644,8 +658,12 @@ MEMCAP = "airy-rt-memcap.service"
 # 所以配 airy-rt-memcap.timer 周期重写；未设 RemainAfterExit，timer 的
 # OnUnitInactiveSec 才有下一次触发。
 MEMCAP_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "slices.target",
-    ("Unit", "Before"): "agentrt.target display-manager.service",
+    ("Unit", "After"): (
+        "slices.target airy-rt-bandwidth.service"
+    ),
+    ("Unit", "Before"): (
+        "agentrt.target display-manager.service airy-power.service"
+    ),
     ("Unit", "OnFailure"): "airy-incident@%n.service",
     ("Unit", "ConditionPathExists"): "/usr/bin/airy-rt-cap",
     ("Service", "Type"): "oneshot",
@@ -681,8 +699,10 @@ POWER = "airy-power.service"
 # ui_gate 保证，标记落 tmpfs。参数依次是阶段名、按 note 上报的退出码、
 # 要搬进阶段行的键，其余原样交给工具。
 POWER_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "sysinit.target",
-    ("Unit", "Before"): "agentrt.target display-manager.service",
+    ("Unit", "After"): "sysinit.target airy-rt-memcap.service",
+    ("Unit", "Before"): (
+        "agentrt.target display-manager.service airy-rt-coexist.service"
+    ),
     ("Unit", "OnFailure"): "airy-incident@%n.service",
     ("Service", "Type"): "oneshot",
     ("Service", "ExecStart"): (
@@ -768,8 +788,11 @@ ALERT_PAIRS: dict[tuple[str, str], str] = {
 # 不拦 D-Bus 套接字；单元本身是 oneshot，不设 RemainAfterExit，定时器
 # 的 OnUnitInactiveSec 才有下一次触发。
 COEXIST_PAIRS: dict[tuple[str, str], str] = {
-    ("Unit", "After"): "sysinit.target airy-rt-bandwidth.service",
-    ("Unit", "Before"): "display-manager.service",
+    ("Unit", "After"): (
+        "sysinit.target airy-rt-bandwidth.service airy-rt-memcap.service"
+        " airy-power.service"
+    ),
+    ("Unit", "Before"): "agentrt.target display-manager.service",
     ("Unit", "ConditionPathExists"): "/usr/bin/airy-rt-cap",
     ("Service", "Type"): "oneshot",
     ("Service", "ExecStart"): (

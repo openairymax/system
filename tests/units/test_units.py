@@ -275,6 +275,33 @@ class DepsCase(UnitsCase):
         self.edit(TARGET, " agentrt-mem.service", "")
         self.assert_bad("Requires set")
 
+    def test_stage_chain(self) -> None:
+        """前七个启动阶段按编号串行成链，控制台顺序才与台账一致。"""
+        chain = (
+            "airy-boot-mount.service",
+            "agentrt-firstboot.service",
+            "airy-disk-mount.service",
+            "airy-rt-bandwidth.service",
+            "airy-rt-memcap.service",
+            "airy-power.service",
+            "airy-rt-coexist.service",
+        )
+        for prev, nxt in zip(chain, chain[1:]):
+            before = self._unit_line(prev, "Before")
+            after = self._unit_line(nxt, "After")
+            self.assertIn(nxt, before.split(), prev)
+            self.assertIn(prev, after.split(), nxt)
+        health = self._unit_line(HEALTH, "After")
+        self.assertIn("airy-rt-coexist.service", health.split())
+        self.assertIn("airymax-desktop-ready.service", health.split())
+
+    @staticmethod
+    def _unit_line(name: str, key: str) -> str:
+        for line in (ROOT / "units" / name).read_text(encoding="utf-8").splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1]
+        raise AssertionError(f"{name}: missing {key}")
+
 
 class TemplateCase(UnitsCase):
     """target 与 incident 模板契约。"""
@@ -310,15 +337,22 @@ class HealthCase(UnitsCase):
     """启动自检单元契约。"""
 
     def test_hc_after(self) -> None:
-        self.edit(HEALTH, "After=agentrt.target\n", "")
+        self.edit(
+            HEALTH,
+            "After=agentrt.target airy-rt-coexist.service"
+            " airymax-desktop-ready.service\n",
+            "",
+        )
         self.assert_bad("After")
 
     def test_hc_wants(self) -> None:
         """自检只观察，任一 Wants/Requires 都会把整栈拉进启动事务。"""
         self.edit(
             HEALTH,
-            "After=agentrt.target\n",
-            "After=agentrt.target\nWants=agentrt.target\n",
+            "After=agentrt.target airy-rt-coexist.service"
+            " airymax-desktop-ready.service\n",
+            "After=agentrt.target airy-rt-coexist.service"
+            " airymax-desktop-ready.service\nWants=agentrt.target\n",
         )
         self.assert_bad("unexpected directive")
 
@@ -335,11 +369,15 @@ class FirstbootCase(UnitsCase):
     """首启初始化单元与门控契约。"""
 
     def test_fb_after(self) -> None:
-        self.edit(FIRSTBOOT, "After=sysinit.target\n", "")
+        self.edit(FIRSTBOOT, "After=sysinit.target airy-boot-mount.service\n", "")
         self.assert_bad("After")
 
     def test_fb_before(self) -> None:
-        self.edit(FIRSTBOOT, "Before=agentrt.target multi-user.target\n", "")
+        self.edit(
+            FIRSTBOOT,
+            "Before=airy-disk-mount.service agentrt.target multi-user.target\n",
+            "",
+        )
         self.assert_bad("Before")
 
     def test_fb_exec(self) -> None:
@@ -602,13 +640,18 @@ class DiskCase(UnitsCase):
     """
 
     def test_mount_after(self) -> None:
-        self.edit(DISK_MOUNT, "After=local-fs.target\n", "")
+        self.edit(
+            DISK_MOUNT,
+            "After=local-fs.target airy-boot-mount.service"
+            " agentrt-firstboot.service\n",
+            "",
+        )
         self.assert_bad("After")
 
     def test_mount_before(self) -> None:
         self.edit(
             DISK_MOUNT,
-            "Before=agentrt.target multi-user.target\n",
+            "Before=agentrt.target multi-user.target airy-rt-bandwidth.service\n",
             "",
         )
         self.assert_bad("Before")

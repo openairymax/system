@@ -18,8 +18,8 @@
 [Unit]
 Description=Apply AirymaxOS desktop and real-time coexistence policy
 Documentation=https://docs.agentrt.local/170-performance/07-rt-matrix
-After=sysinit.target airy-rt-bandwidth.service
-Before=display-manager.service
+After=sysinit.target airy-rt-bandwidth.service airy-rt-memcap.service airy-power.service
+Before=agentrt.target display-manager.service
 ConditionPathExists=/usr/bin/airy-rt-cap
 
 [Service]

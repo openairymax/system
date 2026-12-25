@@ -24,8 +24,8 @@
 [Unit]
 Description=Apply AirymaxOS memory and swap ceiling
 Documentation=https://docs.agentrt.local/170-performance/07-rt-matrix
-After=slices.target
-Before=agentrt.target display-manager.service
+After=slices.target airy-rt-bandwidth.service
+Before=agentrt.target display-manager.service airy-power.service
 ConditionPathExists=/usr/bin/airy-rt-cap
 OnFailure=airy-incident@%n.service
 

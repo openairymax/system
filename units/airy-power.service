@@ -1,8 +1,8 @@
 [Unit]
 Description=Apply AirymaxOS Power and Thermal Profile
 Documentation=https://docs.agentrt.local/100-operations/02-configuration
-After=sysinit.target
-Before=agentrt.target display-manager.service
+After=sysinit.target airy-rt-memcap.service
+Before=agentrt.target display-manager.service airy-rt-coexist.service
 OnFailure=airy-incident@%n.service
 
 [Service]

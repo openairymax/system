@@ -24,8 +24,8 @@
 [Unit]
 Description=Apply AirymaxOS Real-Time Bandwidth Budget
 Documentation=https://docs.agentrt.local/100-operations/02-configuration
-After=slices.target
-Before=agentrt.target rtkit-daemon.service user@.service display-manager.service
+After=slices.target airy-disk-mount.service
+Before=agentrt.target rtkit-daemon.service user@.service display-manager.service airy-rt-memcap.service
 OnFailure=airy-incident@%n.service
 
 [Service]

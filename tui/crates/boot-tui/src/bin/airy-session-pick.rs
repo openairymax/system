@@ -233,8 +233,8 @@ fn draw_all(tty: &mut File, secs: u64, fallback: Choice) {
     let _ = write!(
         tty,
         "\x1b[2J\x1b[HAirymaxOS 0.0.5  会话选择\r\n\r\n\
-         \x20 [T] 进入 TUI 终端会话\r\n\
-         \x20 [G/Enter] 进入图形桌面\r\n\r\n"
+         \x20 [G/Enter] 进入图形桌面（默认）\r\n\
+         \x20 [T] 进入 TUI 终端会话（排障）\r\n\r\n"
     );
     draw_left(tty, secs, fallback);
 }
