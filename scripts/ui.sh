@@ -128,9 +128,11 @@ _ui_err() {
     return "${code}"
 }
 
-# ASCII 行落 stdout 与 console：服务的 stdout 进 journal，装机现场看的是
-# console；两条通道都要，缺一条就会在「只能看屏幕」或「只能抓日志」的一侧
-# 失明。
+# ASCII 行落 stdout 与 console：装机现场看的是 console，手工执行与回归
+# 从 stdout 读结果。服务单元的 stdout 默认进 journal，与中文 logger 行叠加
+# 后每个阶段在同一份日志里出现两遍（285H 实测 stage_run.sh 与 airymax-boot
+# 各一行）；systemd 为连到 journal 的服务设置 JOURNAL_STREAM，此时 ASCII 行
+# 只走 console，journal 只保留中文行，一条结论不再重复。
 #
 # 调用方把 stdout 直接接到 console 时（装机现场手工执行、脚本里
 # exec >/dev/console），再写一遍会让每行在屏幕上出现两次；去重与串口优先
@@ -143,12 +145,13 @@ _ui_emit() {
     con_sink "${line}"
 }
 
-# 中文行只进 journal。logger 缺席（chroot、最小 rootfs）时不影响调用方。
+# 中文行只进 journal。logger 缺席（chroot、最小 rootfs）时返回 1，调用方
+# 据此把 ASCII 行回落到 stdout，证据不因缺少 logger 而丢失。
 _ui_log() {
     local line="$1"
 
-    command -v logger >/dev/null 2>&1 || return 0
-    logger -t airymax-boot -- "${line}" 2>/dev/null || :
+    command -v logger >/dev/null 2>&1 || return 1
+    logger -t airymax-boot -- "${line}" 2>/dev/null || return 1
 }
 
 # 阶段名 → 契约行；不在表内返回 1。宽度取自表，运行期不做字符宽度推断，
@@ -221,10 +224,18 @@ _ui_put() {
             return "${UI_EINVAL}"
         }
     IFS='|' read -r id name cols code <<<"${row}"
-    _ui_emit "$(_ui_ascii "$(
+    local ascii chinese
+    ascii="$(_ui_ascii "$(
         _ui_fmt "${code}" "${#code}" "${id}" "${token}" "$@"
     )")"
-    _ui_log "$(_ui_fmt "${name}" "${cols}" "${id}" "${token}" "$@")"
+    chinese="$(_ui_fmt "${name}" "${cols}" "${id}" "${token}" "$@")"
+    if [ -n "${JOURNAL_STREAM:-}" ]; then
+        con_sink "${ascii}"
+        _ui_log "${chinese}" || printf '%s\n' "${ascii}"
+    else
+        _ui_emit "${ascii}"
+        _ui_log "${chinese}" || :
+    fi
 }
 
 ui_total() {

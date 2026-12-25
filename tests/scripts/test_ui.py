@@ -198,6 +198,35 @@ class Case(unittest.TestCase):
             self.row(8, "desktop", "ok", "unit=lightdm") + "\n",
         )
 
+    def test_journal_stream_keeps_one_line_per_stage(self):
+        console = self.dir / "console"
+        console.write_text("", encoding="utf-8")
+        out = self.run_ui("ui_ok 数据分区 mounted=/data",
+                          UI_CONSOLE=str(console), JOURNAL_STREAM="1:2",
+                          **self.local_only())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, "", "journald 服务不再向 stdout 重复一行")
+        self.assertEqual(
+            console.read_text(encoding="utf-8"),
+            self.row(3, "data", "ok", "mounted=/data") + "\n",
+        )
+        self.assertEqual(
+            self.journal.read_text(encoding="utf-8"),
+            self.row(3, "数据分区", "ok", "mounted=/data") + "\n",
+        )
+
+    def test_journal_stream_falls_back_when_logger_missing(self):
+        console = self.dir / "console"
+        console.write_text("", encoding="utf-8")
+        self.logger.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        out = self.run_ui("ui_ok 基础挂载 root=rw", UI_CONSOLE=str(console),
+                          JOURNAL_STREAM="1:2", **self.local_only())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        expected = self.row(1, "mount", "ok", "root=rw") + "\n"
+        self.assertEqual(out.stdout, expected)
+        self.assertEqual(console.read_text(encoding="utf-8"), expected)
+        self.assertFalse(self.journal.exists(), "logger 失败时不得留下伪日志")
+
     def local_only(self) -> dict[str, str]:
         """把通道判定钉在本目录：无串口、活动控制台是本地屏。
 
