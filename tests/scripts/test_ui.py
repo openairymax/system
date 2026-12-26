@@ -46,12 +46,24 @@ class Case(unittest.TestCase):
         )
         self.logger.chmod(0o755)
 
+    def base_env(self) -> dict[str, str]:
+        """构造隔离的子进程环境。
+
+        GitHub runner 自身由 systemd 拉起，JOURNAL_STREAM 会随环境变量
+        继承到测试子进程；ui.sh 据此把 stdout 行改送 console，回归因此
+        看不到结论行。单测测的是普通调用面，先清掉该变量，需要验证
+        journald 服务语义的用例再显式传入。
+        """
+        env = dict(os.environ)
+        env.pop("JOURNAL_STREAM", None)
+        env["PATH"] = f"{self.dir}:{env['PATH']}"
+        env["LANG"] = "C.UTF-8"
+        return env
+
     def run_ui(self, body: str, **env2: str) -> subprocess.CompletedProcess:
         script = f". {UI}\n{body}\n"
-        env = dict(os.environ)
-        env["PATH"] = f"{self.dir}:{env['PATH']}"
+        env = self.base_env()
         env["UI_JOURNAL"] = str(self.journal)
-        env["LANG"] = "C.UTF-8"
         env.update(env2)
         return subprocess.run(
             ["bash", "-c", script],
@@ -63,11 +75,9 @@ class Case(unittest.TestCase):
 
     def run_ui_to_file(self, body: str, target: Path, **env2: str) -> int:
         script = f". {UI}\nexec >\"${{UI_CONSOLE}}\"\n{body}\n"
-        env = dict(os.environ)
-        env["PATH"] = f"{self.dir}:{env['PATH']}"
+        env = self.base_env()
         env["UI_JOURNAL"] = str(self.journal)
         env["UI_CONSOLE"] = str(target)
-        env["LANG"] = "C.UTF-8"
         env.update(env2)
         with target.open("w", encoding="utf-8") as handle:
             return subprocess.run(

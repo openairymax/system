@@ -67,6 +67,7 @@ class StageCase(unittest.TestCase):
 
     def run_stage(self, *args: str, first: str = FIRST, rc: int = 0, **env2: str):
         env = dict(os.environ)
+        env.pop("JOURNAL_STREAM", None)
         env["PATH"] = f"{self.bin}{os.pathsep}{env['PATH']}"
         env.update(
             {

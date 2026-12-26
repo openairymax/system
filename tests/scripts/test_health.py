@@ -109,9 +109,12 @@ class HealthCase(unittest.TestCase):
             "FAKE_SBIN": str(self.sbin),
         }
         extra.update(env)
+        base = dict(os.environ)
+        base.pop("JOURNAL_STREAM", None)
+        base.update(extra)
         return subprocess.run(
             ["bash", str(SCRIPT)],
-            env=dict(os.environ, **extra),
+            env=base,
             capture_output=True,
             text=True,
             check=False,
