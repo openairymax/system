@@ -72,7 +72,7 @@ system/
 
 ## 分支策略
 
-本叶子仓在 **`feature/official-hubs-01`** 分支上开发。聚合管理仓 `agent-linux` 保持在 `main` 分支。
+本叶子仓在 **`main`** 分支上开发。聚合管理仓 `agent-linux` 保持在 `main` 分支。
 
 ## 许可证
 

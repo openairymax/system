@@ -83,7 +83,7 @@ gitlink is watched by `c-verify.yml`, `os-chk-verify.yml`, `agent-verify.yml` an
 
 ## Development Guide
 
-- **Branch**: `feature/official-hubs-01` (the management repo stays on `main`).
+- **Branch**: `main` (the management repo stays on `main`).
 - **DCO**: every commit must be `Signed-off-by` (`git commit -s`).
 - **Commit prefix**: `system:`.
 - **Code style**: shell — `shellcheck`; RPM spec — `rpmlint`; Python — PEP 8 (`ruff`).
