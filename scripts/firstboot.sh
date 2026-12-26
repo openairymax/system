@@ -148,20 +148,37 @@ apply_sysctl()
     fi
 }
 
+_config_log()
+{
+    local line=''
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf '[首启] 配置校验: %s\n' "$line" >&2
+        case "$line" in
+        *': FAIL '*)
+            [ -n "${CONFIG_DETAIL}" ] || CONFIG_DETAIL="${line#*: FAIL }"
+            ;;
+        esac
+    done <<<"$1"
+}
+
 check_config()
 {
     local rc=0 out=''
 
+    CONFIG_DETAIL=''
     out=$("$CONFIGCHECK" --all --root "$ROOT" 2>&1) || rc=$?
     if [ "$rc" -eq 0 ]; then
         CFG_SRC="ok"
         return 0
     fi
+    _config_log "$out"
     if [ "$rc" -eq 1 ]; then
         CFG_SRC="warn"
         return 0
     fi
-    CONFIG_ERR="${out##*$'\n'}"
+    CONFIG_ERR="${CONFIG_DETAIL:-${out##*$'\n'}}"
     printf '[首启] 配置校验失败(rc=%s): %s\n' "$rc" "${CONFIG_ERR:-no output}" >&2
     return 7
 }

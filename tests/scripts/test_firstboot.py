@@ -252,6 +252,25 @@ class ExitCase(FirstbootCase):
         self.assertIn("OS-OPS-131_violated:_header_size=256", res.stdout)
         self.assertNotIn("agentrt.target", self.calls())
 
+    def test_config_fail_detail(self) -> None:
+        """配置校验失败时逐条落明细，并把首条归因带进失败行。"""
+        res = self.run_fb(
+            FAKE_CONFIG_RC="5",
+            FAKE_CONFIG_ERR=(
+                "airymaxos-config-check: FAIL OS-OPS-107 charset.conf: "
+                "charset.conf 权限为 0644 root:root\n"
+                "AIRYMAX-CONFIG-CHECK fail mode=all entries=2 fail=2 warn=0"
+            ),
+        )
+        self.assertEqual(res.returncode, 7, res.stderr)
+        self.assertIn("OS-OPS-107", res.stdout)
+        self.assertIn("[首启] 配置校验: airymaxos-config-check: FAIL", res.stderr)
+        self.assertIn(
+            "AIRYMAX-CONFIG-CHECK fail mode=all entries=2 fail=2 warn=0",
+            res.stderr,
+        )
+        self.assertFalse(self.marker().exists())
+
     def test_lsm_absent(self) -> None:
         self.probe.unlink()
         res = self.run_fb()
